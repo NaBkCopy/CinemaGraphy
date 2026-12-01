@@ -230,7 +230,7 @@ async function listFromPath(base, listPath, linkRe, kind, type, httpClient) {
     return extractCards(html, linkRe).map((c) => toMeta(c, kind, type, null))
 }
 
-export async function namakadeListCatalog(catalogId, search, env, httpClient, publicBase = null) {
+export async function namakadeListCatalog(catalogId, search, env, httpClient, publicBase = null, options = {}) {
     const base = namakadeBase(env)
     const q = String(search || '').trim()
     const id = String(catalogId || '')
@@ -256,6 +256,16 @@ export async function namakadeListCatalog(catalogId, search, env, httpClient, pu
                 metas.push(toMeta(c, 'movie', 'movie'))
             } else if (/livetv|\/live/i.test(path) && id.includes('live')) {
                 metas.push(toMeta(c, 'live', 'tv'))
+            }
+        }
+        // Namakade uses Finglish names ("Paadeshahe Tulsa"): "tulsa king" finds nothing, "tulsa" does.
+        if (!metas.length && !options.noRetry) {
+            const word = q.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 4 && !['the', 'season', 'part'].includes(w))
+                .sort((a, b) => b.length - a.length)[0]
+            if (word && word !== q.toLowerCase()) {
+                const retry = await namakadeListCatalog(catalogId, word, env, httpClient, publicBase, {noRetry: true})
+                cacheSet(cacheKey, retry)
+                return retry
             }
         }
         const out = {metas}

@@ -39,6 +39,7 @@ import {createWorkerProxyConfig, handleProxyRequest} from './proxy.js'
 import {decodeAddonConfig, mergeEnv, PROVIDER_KEY_TO_ENV, isConfigFlagOn} from './config.js'
 import {runSourceDiagnostics} from './diag.js'
 import {createF2RelayClient} from './f2-relay.js'
+import {namakadeStreamsForTitle} from './namakade-match.js'
 
 const ADDON_PREFIX = 'ip'
 const ADDON_VERSION = '3.2.20'
@@ -751,10 +752,11 @@ async function imdbStreamResponse(type, id, providers, services, env, httpClient
             title = await getTMDBTitle(type, parsed.imdbId, httpClient, env.TMDB_API_KEY, logger)
         } catch { /* ignore */ }
     }
+    const namakadePromise = namakadeTitleStreams(title, type, parsed.season, parsed.episode, env, httpClient)
     const streams = title ? await streamsByTitle(title, type, parsed.season, parsed.episode, providers, env, {imdbId: parsed.imdbId, year: extractYearHint(title)}) : []
     let torrent = []
     try { torrent = await torrentPromise } catch { torrent = [] }
-    return json({streams: applyDubPreference([...streams, ...torrent], env)})
+    return json({streams: applyDubPreference([...streams, ...await namakadePromise, ...torrent], env)})
 }
 
 function parseKitsuId(value) {
@@ -786,8 +788,16 @@ async function tmdbStreamResponse(type, id, providers, httpClient, apiKey, env, 
     const imdbId = details?.imdbId ?? null
     const torrentId = imdbId ? (parsed.season != null && parsed.episode != null ? `${imdbId}:${parsed.season}:${parsed.episode}` : imdbId) : id
     const torrentPromise = getTorrentStreams(type, torrentId, env, httpClient, logger).catch(() => [])
+    const namakadePromise = namakadeTitleStreams(title, type, parsed.season, parsed.episode, env, httpClient)
     const streams = title ? await streamsByTitle(title, type, parsed.season, parsed.episode, providers, env) : []
-    return json({streams: applyDubPreference([...streams, ...await torrentPromise], env)})
+    return json({streams: applyDubPreference([...streams, ...await namakadePromise, ...await torrentPromise], env)})
+}
+
+/** Namakade for IMDb/TMDB titles; never fails or blocks the other sources for long. */
+function namakadeTitleStreams(title, type, season, episode, env, httpClient) {
+    if (!title) return Promise.resolve([])
+    const work = namakadeStreamsForTitle(title, type, season, episode, env, httpClient).catch(() => [])
+    return Promise.race([work, new Promise((resolve) => setTimeout(() => resolve([]), 12_000))])
 }
 
 async function streamResponse(route, providers, services, logger, httpClient, env, request = null) {
