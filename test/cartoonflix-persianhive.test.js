@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {parseDownloads, englishNameOf, cartoonflixStreamsForTitle, cartoonflixGetMeta} from '../sources/cartoonflix.js'
-import {parseSeriesCards, parseCategorySitemap, parseMovieCards, parseEpisodeSlugs, extractPlaylists, persianhiveGetMeta} from '../sources/persianhive.js'
+import {setPersianhiveIndex, persianhiveListCatalog, persianhiveGetMeta, persianhiveGetStreams} from '../sources/persianhive.js'
+import {hlsPassthroughUrl, handleHlsPassthrough} from '../cloudflare/hls-passthrough.js'
 
 const dl = (id, s, e, q, label) => `<a target="_blank" href="https://z2fwzmlsbwrvd25sb2fkcw.gapfilm.ir/download/CARTOONFLIX/${id}?season=${s}&amp;episode=${e}&amp;src=GF_AG_CARTOONFLIX_40503&amp;quality=${q}" class="button">دانلود ${label}</a>`
 const seriesPage = `<div class="tab-pane fade" id="s1"><div class="download_item"><div class="download_info">قسمت 1 - x</div><div>${dl(21338, 1, 1, 5, '1080p')}${dl(21338, 1, 1, 4, '720p')}</div></div><div class="download_item"><div class="download_info">قسمت 2 - y</div><div>${dl(21338, 1, 2, 5, '1080p')}</div></div></div>
@@ -43,21 +44,42 @@ test('CartoonFlix series meta lists episodes per season', async () => {
     assert.deepEqual(meta.videos.map((v) => v.id), ['cartoonflix:30887:1:1', 'cartoonflix:30887:1:2', 'cartoonflix:30887:5:1', 'cartoonflix:30887:5:2'])
 })
 
-test('PersianHive parsing helpers', () => {
-    const cards = parseSeriesCards('<div class="pciwgas-img-wrapper"><img class="pciwgas-img" src="https://persianhive.com/wp-content/uploads/2026/11/MeymooneMast.webp" alt="Meymoone Mast"></div><div class="pciwgas-title"><a href="https://persianhive.com/category/meymoone-mast/">Meymoone Mast</a></div>')
-    assert.deepEqual(cards.get('meymoone-mast'), {name: 'Meymoone Mast', poster: 'https://persianhive.com/wp-content/uploads/2026/11/MeymooneMast.webp'})
-    assert.deepEqual(parseCategorySitemap('<loc>https://persianhive.com/category/aban/</loc><loc>https://persianhive.com/category/actor/</loc>'), ['aban'])
-    assert.deepEqual(parseMovieCards('<a href="https://persianhive.com/sar-riz/"><div class="mask"></div><img width="500" src="https://persianhive.com/x/SarRiz.webp"></a><a href="https://persianhive.com/taxi-episode-8/"><div class="mask"></div><img src="y"></a>'), [{slug: 'sar-riz', poster: 'https://persianhive.com/x/SarRiz.webp'}])
-    assert.deepEqual(parseEpisodeSlugs('<a href="https://persianhive.com/cankel-episode-15/">x</a><a href="https://persianhive.com/divar-be-divar-part-9/">'), [{slug: 'cankel-episode-15', episode: 15}, {slug: 'divar-be-divar-part-9', episode: 9}])
-    assert.deepEqual(extractPlaylists('"file":"https:\\/\\/persianhive.stream\\/de3\\/series\\/Cankel\\/15.mp4\\/playlist_fmp4.m3u8"'), ['https://persianhive.stream/de3/series/Cankel/15.mp4/playlist_fmp4.m3u8'])
+test('PersianHive serves catalog, meta and proxied streams from the index', async () => {
+    setPersianhiveIndex({series: [{s: 'cankel', n: 'Cankel', p: 'persianhive.com/p.jpg', e: [[1, 'persianhive.stream/de3/series/Cankel/1.mp4/playlist_fmp4.m3u8'], [2, 'archive.org/x/2.mp4']]}], movies: [{s: 'sar-riz', n: 'Sar Riz', p: 'persianhive.com/s.jpg', u: 'videos.files.wordpress.com/a/sar.mp4'}]})
+    const env = {ENABLE_PERSIANHIVE: '1', __ORIGIN: 'https://w.example'}
+    const cat = await persianhiveListCatalog('persianhive_series', 'cank', env)
+    assert.deepEqual(cat.metas.map((m) => [m.id, m.poster]), [['persianhive:series:cankel', 'https://persianhive.com/p.jpg']])
+    const {meta} = await persianhiveGetMeta('persianhive:series:cankel', env)
+    assert.deepEqual(meta.videos.map((v) => v.id), ['persianhive:series:cankel:1', 'persianhive:series:cankel:2'])
+    const s1 = (await persianhiveGetStreams('persianhive:series:cankel:1', env)).streams[0]
+    assert.match(s1.url, /^https:\/\/w\.example\/hp\/ph\/[A-Za-z0-9_-]+\/playlist_fmp4\.m3u8$/)
+    const s2 = (await persianhiveGetStreams('persianhive:series:cankel:2', env)).streams[0]
+    assert.equal(s2.url, 'https://archive.org/x/2.mp4')
+    const mv = (await persianhiveGetStreams('persianhive:movie:sar-riz', env)).streams[0]
+    assert.equal(mv.url, 'https://videos.files.wordpress.com/a/sar.mp4')
+    setPersianhiveIndex(null)
 })
 
-test('PersianHive series meta pages through the category archive', async () => {
-    const http = {get: async (url) => {
-        if (url.endsWith('/category/cankel/')) return {data: '<a href="https://persianhive.com/cankel-episode-3/">'.repeat(1) + '<a href="https://persianhive.com/cankel-episode-2/">'}
-        if (url.endsWith('/category/cankel/page/2/')) return {data: '<a href="https://persianhive.com/cankel-episode-1/">'}
-        return {data: ''}
-    }}
-    const {meta} = await persianhiveGetMeta('persianhive:series:cankel', {ENABLE_PERSIANHIVE: '1'}, http)
-    assert.deepEqual(meta.videos.map((v) => [v.episode, v.id]), [[1, 'persianhive:ep:cankel-episode-1'], [2, 'persianhive:ep:cankel-episode-2'], [3, 'persianhive:ep:cankel-episode-3']])
+test('HLS passthrough rewrites playlists and sends the Referer', async () => {
+    const up = 'https://persianhive.stream/de3/series/Cankel/1.mp4/playlist_fmp4.m3u8'
+    const seen = []
+    const fetcher = async (url, init) => {
+        seen.push([url, init.headers.Referer])
+        return new Response('#EXTM3U\n#EXT-X-MAP:URI="init.mp4"\nchunk_1.m4s\nhttps://other.example/x.ts\n', {headers: {'content-type': 'application/vnd.apple.mpegurl'}})
+    }
+    const path = new URL(hlsPassthroughUrl('https://w.example', 'ph', up)).pathname
+    const res = await handleHlsPassthrough(new Request('https://w.example' + path), path, 'https://w.example', fetcher)
+    const body = await res.text()
+    assert.equal(seen[0][0], up)
+    assert.equal(seen[0][1], 'https://persianhive.com/')
+    assert.match(body, /URI="https:\/\/w\.example\/hp\/ph\/[^"]+\/init\.mp4"/)
+    assert.match(body, /\nhttps:\/\/w\.example\/hp\/ph\/[^\n]+\/chunk_1\.m4s\n/)
+    assert.match(body, /\nhttps:\/\/other\.example\/x\.ts\n/)
+    const bad = '/hp/ph/' + Buffer.from('https://evil.example/a').toString('base64url') + '/a'
+    assert.equal((await handleHlsPassthrough(new Request('https://w.example' + bad), bad, 'https://w.example', fetcher)).status, 403)
+})
+
+test('the built-in PersianHive index loads', async () => {
+    const {metas} = await persianhiveListCatalog('persianhive_series', '', {ENABLE_PERSIANHIVE: '1'})
+    assert.equal(metas.length, 50)
 })

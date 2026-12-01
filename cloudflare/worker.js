@@ -41,6 +41,7 @@ import {runSourceDiagnostics} from './diag.js'
 import {createF2RelayClient} from './f2-relay.js'
 import {namakadeStreamsForTitle} from './namakade-match.js'
 import {routeNamakadeStreams, handleNamakadeMedia} from './namakade-media.js'
+import {handleHlsPassthrough} from './hls-passthrough.js'
 import {
     CARTOONFLIX_PREFIX, isCartoonflixEnabled, cartoonflixManifestCatalogs, cartoonflixListCatalog,
     cartoonflixGetMeta, cartoonflixGetStreams, cartoonflixStreamsForTitle,
@@ -963,6 +964,11 @@ export function createWorkerHandler(options = {}) {
             if (url.pathname.startsWith('/nk/')) {
                 if (!['GET', 'HEAD'].includes(request.method)) return new Response('Method Not Allowed', {status: 405})
                 return await handleNamakadeMedia(request, url.pathname, options.fetcher ?? fetch)
+            }
+            // Referer-locked HLS/MP4 (PersianHive): playlists are rewritten to come back through /hp/.
+            if (url.pathname.startsWith('/hp/')) {
+                if (!['GET', 'HEAD'].includes(request.method)) return new Response('Method Not Allowed', {status: 405})
+                return await handleHlsPassthrough(request, url.pathname, env.__ORIGIN, options.fetcher ?? fetch)
             }
             setMetaLangPref(String(env.META_LANG || env.ADDON_LANG || 'fa'))
             setUiLangPref(String(env.ADDON_LANG || 'fa'))
