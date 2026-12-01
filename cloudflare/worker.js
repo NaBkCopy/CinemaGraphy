@@ -53,6 +53,7 @@ import {
 import {
     IRTV4U_PREFIX, isIrtv4uEnabled, irtv4uManifestCatalogs, irtv4uListCatalog, irtv4uGetMeta, irtv4uGetStreams,
 } from '../sources/irtv4u.js'
+import {isFilm2movieEnabled, film2movieStreamsForTitle} from '../sources/film2movie.js'
 import {createSiteRelayClient} from './f2-relay.js'
 
 const ADDON_PREFIX = 'ip'
@@ -816,10 +817,11 @@ async function imdbStreamResponse(type, id, providers, services, env, httpClient
     }
     const namakadePromise = namakadeTitleStreams(title, type, parsed.season, parsed.episode, env, httpClient)
     const cartoonPromise = cartoonflixTitleStreams({imdbId: parsed.imdbId, title, year: extractYearHint(title), type, season: parsed.season, episode: parsed.episode}, env, httpClient)
+    const f2mPromise = film2movieTitleStreams({imdbId: parsed.imdbId, title, year: extractYearHint(title), type, season: parsed.season, episode: parsed.episode}, env, httpClient)
     const streams = title ? await streamsByTitle(title, type, parsed.season, parsed.episode, providers, env, {imdbId: parsed.imdbId, year: extractYearHint(title)}) : []
     let torrent = []
     try { torrent = await torrentPromise } catch { torrent = [] }
-    return json({streams: applyDubPreference([...await cartoonPromise, ...streams, ...await namakadePromise, ...torrent], env)})
+    return json({streams: applyDubPreference([...await cartoonPromise, ...await f2mPromise, ...streams, ...await namakadePromise, ...torrent], env)})
 }
 
 function parseKitsuId(value) {
@@ -853,14 +855,22 @@ async function tmdbStreamResponse(type, id, providers, httpClient, apiKey, env, 
     const torrentPromise = getTorrentStreams(type, torrentId, env, httpClient, logger).catch(() => [])
     const namakadePromise = namakadeTitleStreams(title, type, parsed.season, parsed.episode, env, httpClient)
     const cartoonPromise = cartoonflixTitleStreams({imdbId, title, type, season: parsed.season, episode: parsed.episode}, env, httpClient)
+    const f2mPromise = film2movieTitleStreams({imdbId, title, type, season: parsed.season, episode: parsed.episode}, env, httpClient)
     const streams = title ? await streamsByTitle(title, type, parsed.season, parsed.episode, providers, env) : []
-    return json({streams: applyDubPreference([...await cartoonPromise, ...streams, ...await namakadePromise, ...await torrentPromise], env)})
+    return json({streams: applyDubPreference([...await cartoonPromise, ...await f2mPromise, ...streams, ...await namakadePromise, ...await torrentPromise], env)})
 }
 
 /** CartoonFlix (all Persian dub) for IMDb/TMDB titles; bounded so it never holds up the rest. */
 function cartoonflixTitleStreams(query, env, httpClient) {
     if (!isCartoonflixEnabled(env) || (!query.imdbId && !query.title)) return Promise.resolve([])
     const work = cartoonflixStreamsForTitle(query, env, createSiteRelayClient(httpClient, env)).catch(() => [])
+    return Promise.race([work, new Promise((resolve) => setTimeout(() => resolve([]), 15_000))])
+}
+
+/** Film2Movie Persian dubs for IMDb/TMDB titles; bounded like CartoonFlix. */
+function film2movieTitleStreams(query, env, httpClient) {
+    if (!isFilm2movieEnabled(env) || !query.title) return Promise.resolve([])
+    const work = film2movieStreamsForTitle(query, env, createSiteRelayClient(httpClient, env)).catch(() => [])
     return Promise.race([work, new Promise((resolve) => setTimeout(() => resolve([]), 15_000))])
 }
 
