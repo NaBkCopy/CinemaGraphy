@@ -841,7 +841,7 @@ async function tmdbStreamResponse(type, id, providers, httpClient, apiKey, env, 
 function cartoonflixTitleStreams(query, env, httpClient) {
     if (!isCartoonflixEnabled(env) || (!query.imdbId && !query.title)) return Promise.resolve([])
     const work = cartoonflixStreamsForTitle(query, env, createSiteRelayClient(httpClient, env)).catch(() => [])
-    return Promise.race([work, new Promise((resolve) => setTimeout(() => resolve([]), 10_000))])
+    return Promise.race([work, new Promise((resolve) => setTimeout(() => resolve([]), 15_000))])
 }
 
 /** Namakade for IMDb/TMDB titles; never fails or blocks the other sources for long. */

@@ -21,15 +21,16 @@ test('CartoonFlix English name from content', () => {
     assert.deepEqual(englishNameOf({content: {rendered: '<p>ناخواهری ها Steps (2026) با دوبله</p>'}}), {name: 'Steps', year: 2026})
 })
 
-test('CartoonFlix streams for an IMDb id via slug, dubbed and sorted by quality', async () => {
+test('CartoonFlix streams for an IMDb id via slug: player page HLS first, then MP4s, no Gapfilm download pages', async () => {
     const http = {get: async (url) => {
         if (url.includes('slug=tt29355505')) return {data: [{id: 31071, slug: 'tt29355505', title: {rendered: 'داستان اسباب بازی 5 &#8211; دوبله آلفامدیا'}, type_of_post: [995], content: {rendered: ''}}]}
-        if (url.endsWith('/?p=31071')) return {data: moviePage}
+        if (url.endsWith('/playonline/?id=31071&row=1')) return {data: String.raw`const qualityFallbackLinks = JSON.parse('[{"url":"https:\/\/s21.uupload.ir\/files\/x\/Toy.Story.5.2026.1080p.WEBRip.mp4","html":"1080p"},{"url":"https:\/\/z2f.gapfilm.ir\/download\/CARTOONFLIX\/1?quality=4","html":"720p"}]'); hls("https:\/\/core.gapfilm.ir\/api\/Play\/Cartoonflix\/32314\/chunk.m3u8?SourceChannel=GF")`}
         return {data: []}
     }}
     const streams = await cartoonflixStreamsForTitle({imdbId: 'tt29355505', title: 'Toy Story 5', type: 'movie'}, {ENABLE_CARTOONFLIX: '1'}, http)
     assert.equal(streams.length, 2)
-    assert.match(streams[0].title, /1080p · دوبله فارسی · دوبله آلفامدیا/)
+    assert.match(streams[0].url, /chunk\.m3u8/)
+    assert.match(streams[1].title, /1080p · دوبله فارسی · دوبله آلفامدیا/)
     assert.equal(streams[0].audioType, 'dubbed')
 })
 

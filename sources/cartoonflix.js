@@ -123,16 +123,6 @@ export function parseDownloads(html) {
     return out
 }
 
-function toStreams(links, dubName) {
-    const rank = (q) => Number(String(q || '').replace(/\D/g, '')) || 0
-    return [...links].sort((a, b) => rank(b.quality) - rank(a.quality)).map((l) => ({
-        name: `CartoonFlix\n${l.quality || ''}`.trim(),
-        title: ['CartoonFlix', [l.quality, 'دوبله فارسی', dubName].filter(Boolean).join(' · ')].join('\n'),
-        url: l.url,
-        audioType: 'dubbed',
-        behaviorHints: {bingeGroup: `cartoonflix-${l.quality || 'x'}`},
-    }))
-}
 const dubOf = (post) => nameOf(post).match(/دوبله\s+[^–-]+$/)?.[0]?.trim() || null
 
 async function getPost(postId, env, httpClient) {
@@ -172,10 +162,41 @@ export async function cartoonflixGetMeta(id, env, httpClient) {
     return {meta}
 }
 
+/** Playable sources on a /playonline/ page: Gapfilm HLS for series, direct MP4s for films. */
+export function parsePlayerSources(html) {
+    const text = String(html || '').replace(/\\\//g, '/')
+    const labels = new Map()
+    const fb = text.match(/qualityFallbackLinks\s*=\s*JSON\.parse\('(.*?)'\)/)
+    if (fb) {
+        try {
+            for (const item of JSON.parse(fb[1])) labels.set(String(item.url), String(item.html || ''))
+        } catch { /* ignore */ }
+    }
+    const urls = [...new Set(text.match(/https?:\/\/[^"'\s<>\\]+\.(?:m3u8|mp4|mkv)(?:\?[^"'\s<>\\]*)?/gi) || [])]
+    return urls
+        .filter((u) => !/gapfilm\.ir\/download\//i.test(u))
+        .map((url) => ({
+            url,
+            hls: /\.m3u8/i.test(url),
+            quality: labels.get(url) || url.match(/(\d{3,4}p)/i)?.[1] || null,
+        }))
+}
+
 async function streamsForPost(post, season, episode, env, httpClient) {
-    const html = await getHtml(`${cartoonflixBase(env)}/?p=${post.id}`, httpClient)
-    const links = parseDownloads(html).filter((l) => (season == null ? l.season == null : l.season === season && l.episode === episode))
-    return toStreams(links, dubOf(post))
+    const base = cartoonflixBase(env)
+    const page = season == null
+        ? `${base}/playonline/?id=${post.id}&row=1`
+        : `${base}/playonline/?id=${post.id}&season=${season}&ep=${episode}`
+    const sources = parsePlayerSources(await getHtml(page, httpClient))
+    const dub = dubOf(post)
+    const rank = (x) => (x.hls ? 9999 : Number(String(x.quality || '').replace(/\D/g, '')) || 0)
+    return sources.sort((a, b) => rank(b) - rank(a)).map((x) => ({
+        name: `CartoonFlix\n${x.hls ? 'Auto' : x.quality || ''}`.trim(),
+        title: ['CartoonFlix', [x.hls ? 'HLS 240p-1080p' : x.quality, 'دوبله فارسی', dub].filter(Boolean).join(' · ')].join('\n'),
+        url: x.url,
+        audioType: 'dubbed',
+        behaviorHints: {bingeGroup: 'cartoonflix'},
+    }))
 }
 
 export async function cartoonflixGetStreams(id, env, httpClient) {
@@ -192,15 +213,15 @@ export async function cartoonflixStreamsForTitle({imdbId, title, year, type, sea
     if (!isCartoonflixEnabled(env)) return []
     const base = cartoonflixBase(env)
     const want = type === 'series' ? 'series' : 'movie'
-    let posts = []
-    if (imdbId) {
-        const slugs = [imdbId, `${imdbId}-2`, `${imdbId}-3`].join(',')
-        try { posts = await getJson(`${base}/wp-json/wp/v2/posts?slug=${slugs}&${FIELDS}`, httpClient) } catch { posts = [] }
-    }
-    if ((!Array.isArray(posts) || !posts.length) && title) {
-        let found = []
-        try { found = await getJson(`${base}/wp-json/wp/v2/posts?search=${encodeURIComponent(title)}&per_page=10&${FIELDS}`, httpClient) } catch { found = [] }
-        posts = (Array.isArray(found) ? found : []).filter((p) => {
+    // Both lookups at once: each request to the site takes a second or two from the Worker.
+    const asList = (x) => (Array.isArray(x) ? x : [])
+    const [bySlug, bySearch] = await Promise.all([
+        imdbId ? getJson(`${base}/wp-json/wp/v2/posts?slug=${[imdbId, `${imdbId}-2`, `${imdbId}-3`].join(',')}&${FIELDS}`, httpClient).catch(() => []) : [],
+        title ? getJson(`${base}/wp-json/wp/v2/posts?search=${encodeURIComponent(title)}&per_page=10&${FIELDS}`, httpClient).catch(() => []) : [],
+    ])
+    let posts = asList(bySlug)
+    if (!posts.length) {
+        posts = asList(bySearch).filter((p) => {
             const eng = englishNameOf(p)
             return eng && norm(eng.name) === norm(title) && (!year || !eng.year || Math.abs(eng.year - year) <= 1)
         })
