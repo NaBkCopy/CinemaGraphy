@@ -36,3 +36,28 @@ export function createF2RelayClient(httpClient, env = {}) {
         post: (url, body, config) => httpClient.post(url, body, config),
     }
 }
+
+/** Extra sites that may block Workers: allowed by api/f2relay.js too. */
+export const RELAY_SITE_HOSTS = ['cartoonflix.ir', 'persianhive.com']
+
+/**
+ * Same relay for other sites, only for hosts listed in SITE_RELAY_HOSTS (comma list),
+ * so a site that answers Workers directly is never slowed down.
+ */
+export function createSiteRelayClient(httpClient, env = {}) {
+    const relay = String(env.F2MEDIA_RELAY_URL || '').trim()
+    const hosts = String(env.SITE_RELAY_HOSTS || '').split(',').map((h) => h.trim().toLowerCase()).filter(Boolean)
+    if (!relay || !hosts.length || !httpClient) return httpClient
+    const key = String(env.F2MEDIA_RELAY_KEY || '').trim()
+    const matches = (host) => hosts.some((h) => host === h || host.endsWith(`.${h}`))
+    return {
+        ...httpClient,
+        get: (url, config = {}) => {
+            let target
+            try { target = new URL(withParams(url, config.params)) } catch { return httpClient.get(url, config) }
+            if (!matches(target.hostname.toLowerCase())) return httpClient.get(url, config)
+            const {params: _p, ...rest} = config
+            return httpClient.get(relay, {...rest, params: {url: target.toString(), ...(key ? {key} : {})}, timeout: Math.max(Number(rest.timeout) || 0, 25_000)})
+        },
+    }
+}
