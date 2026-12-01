@@ -7,6 +7,7 @@ compatibility_flags = ["nodejs_compat"]
 DEV_MODE = "false"
 F2MEDIA_BASEURL = "https://www.film2med.top"
 F2MEDIA_RELAY_URL = "https://cinema-graphy-gamma.vercel.app/api/f2relay"
+ENABLE_NAMAKADE = "1"
 CINAMATIC_BASEURL = "https://cinamatic.top"
 ASLMOVIEZ_BASEURL = "https://aslmoviez.com"
 SERIALBLOG_BASEURL = "https://serialblog2.top"

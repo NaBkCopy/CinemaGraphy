@@ -23,6 +23,14 @@ import {
     FARSIPLEX_MOVIE_CATALOG_ID,
     FARSIPLEX_SERIES_CATALOG_ID,
 } from '../sources/farsiplex.js'
+import {
+    isNamakadeEnabled,
+    namakadeManifestCatalogs,
+    namakadeListCatalog,
+    namakadeGetMeta,
+    namakadeGetStreams,
+    NAMAKADE_PREFIX,
+} from '../sources/namakade.js'
 import {ID_SEPARATOR, METADATA_SOURCE} from '../sources/source.js'
 import {findExternalMetaSource, findExternalStreamSource, formatStreamTitle, getExternalCatalogSources, getKitsuTitle, getTMDBMetaFa, getTMDBMetaByTmdbId, getTMDBDetails, getTMDBTitle, getLandingTmdbCatalogs, getTorrentStreams, modifyUrls, proxyExternalCatalog, proxyExternalMeta, proxyExternalStream, proxySubtitles, translateCatalogName, buildOrderedExternalCatalogs, classifyExternalCatalogSource, rewriteTmdbImageUrls, parseTmdbImageProxyPath, enrichMetaWithFaTmdb, enrichCatalogMetasWithoutRpdb, setMetaLangPref, setUiLangPref} from '../utils.js'
 import {landingUrlsFromRequest, renderLandingPage, renderConfigurePage, renderGuidePage} from '../landing.js'
@@ -31,6 +39,8 @@ import {createWorkerProxyConfig, handleProxyRequest} from './proxy.js'
 import {decodeAddonConfig, mergeEnv, PROVIDER_KEY_TO_ENV, isConfigFlagOn} from './config.js'
 import {runSourceDiagnostics} from './diag.js'
 import {createF2RelayClient} from './f2-relay.js'
+import {namakadeStreamsForTitle} from './namakade-match.js'
+import {routeNamakadeStreams, handleNamakadeMedia} from './namakade-media.js'
 
 const ADDON_PREFIX = 'ip'
 const ADDON_VERSION = '3.2.20'
@@ -87,8 +97,8 @@ export function createWorkerManifest(env = {}) {
         }),
         resources: [
             'catalog',
-            {name: 'meta', types: ['series', 'movie', 'tv'], idPrefixes: [ADDON_PREFIX, 'tt', 'tmdb:', 'kitsu:', FARSIPLEX_PREFIX]},
-            {name: 'stream', types: ['series', 'movie', 'tv'], idPrefixes: [ADDON_PREFIX, 'tt', 'kitsu:', 'tmdb:', FARSIPLEX_PREFIX]},
+            {name: 'meta', types: ['series', 'movie', 'tv'], idPrefixes: [ADDON_PREFIX, 'tt', 'tmdb:', 'kitsu:', FARSIPLEX_PREFIX, NAMAKADE_PREFIX]},
+            {name: 'stream', types: ['series', 'movie', 'tv'], idPrefixes: [ADDON_PREFIX, 'tt', 'kitsu:', 'tmdb:', FARSIPLEX_PREFIX, NAMAKADE_PREFIX]},
             {name: 'subtitles', types: ['series', 'movie'], idPrefixes: [ADDON_PREFIX, 'tt', 'kitsu:', 'tmdb:', FARSIPLEX_PREFIX]},
         ],
         types: ['movie', 'series', 'tv'],
@@ -307,6 +317,14 @@ async function catalogResponse(route, providers, logger, env = {}, httpClient) {
                     return json({metas: []})
                 }
             }
+            if (String(route.id || '').startsWith('namakade_') && isNamakadeEnabled(env)) {
+                try {
+                    return json(await namakadeListCatalog(route.id, extra.search || '', env, httpClient) || {metas: []})
+                } catch (error) {
+                    logResourceError(logger, 'Namakade catalog failed', error)
+                    return json({metas: []})
+                }
+            }
             if (route.id === F2TURKISH_CATALOG_ID && isF2TurkishEnabled(env)) {
                 return json(await f2turkishListCatalog(route.id, extra.search || '', env, httpClient) || {metas: []})
             }
@@ -369,6 +387,16 @@ async function metaResponse(route, providers, services, env, requestUrl, logger,
                 if (data?.meta) return json(data)
             } catch (error) {
                 logResourceError(logger, 'FarsiPlex meta failed', error)
+            }
+        }
+
+        if (String(route.id || '').startsWith(NAMAKADE_PREFIX) && isNamakadeEnabled(env)) {
+            try {
+                const lang = String(env.ADDON_LANG || 'fa').toLowerCase().startsWith('en') ? 'en' : 'fa'
+                const data = await namakadeGetMeta(route.id, env, httpClient, null, lang)
+                if (data?.meta) return json(data)
+            } catch (error) {
+                logResourceError(logger, 'Namakade meta failed', error)
             }
         }
 
@@ -725,10 +753,11 @@ async function imdbStreamResponse(type, id, providers, services, env, httpClient
             title = await getTMDBTitle(type, parsed.imdbId, httpClient, env.TMDB_API_KEY, logger)
         } catch { /* ignore */ }
     }
+    const namakadePromise = namakadeTitleStreams(title, type, parsed.season, parsed.episode, env, httpClient)
     const streams = title ? await streamsByTitle(title, type, parsed.season, parsed.episode, providers, env, {imdbId: parsed.imdbId, year: extractYearHint(title)}) : []
     let torrent = []
     try { torrent = await torrentPromise } catch { torrent = [] }
-    return json({streams: applyDubPreference([...streams, ...torrent], env)})
+    return json({streams: applyDubPreference([...streams, ...await namakadePromise, ...torrent], env)})
 }
 
 function parseKitsuId(value) {
@@ -760,8 +789,18 @@ async function tmdbStreamResponse(type, id, providers, httpClient, apiKey, env, 
     const imdbId = details?.imdbId ?? null
     const torrentId = imdbId ? (parsed.season != null && parsed.episode != null ? `${imdbId}:${parsed.season}:${parsed.episode}` : imdbId) : id
     const torrentPromise = getTorrentStreams(type, torrentId, env, httpClient, logger).catch(() => [])
+    const namakadePromise = namakadeTitleStreams(title, type, parsed.season, parsed.episode, env, httpClient)
     const streams = title ? await streamsByTitle(title, type, parsed.season, parsed.episode, providers, env) : []
-    return json({streams: applyDubPreference([...streams, ...await torrentPromise], env)})
+    return json({streams: applyDubPreference([...streams, ...await namakadePromise, ...await torrentPromise], env)})
+}
+
+/** Namakade for IMDb/TMDB titles; never fails or blocks the other sources for long. */
+function namakadeTitleStreams(title, type, season, episode, env, httpClient) {
+    if (!title) return Promise.resolve([])
+    const work = namakadeStreamsForTitle(title, type, season, episode, env, httpClient)
+        .then((streams) => routeNamakadeStreams(streams, env.__ORIGIN))
+        .catch(() => [])
+    return Promise.race([work, new Promise((resolve) => setTimeout(() => resolve([]), 12_000))])
 }
 
 async function streamResponse(route, providers, services, logger, httpClient, env, request = null) {
@@ -772,6 +811,15 @@ async function streamResponse(route, providers, services, logger, httpClient, en
                 if (data?.streams?.length) return json(data)
             } catch (error) {
                 logResourceError(logger, 'FarsiPlex stream failed', error)
+            }
+        }
+        if (String(route.id || '').startsWith(NAMAKADE_PREFIX) && isNamakadeEnabled(env)) {
+            try {
+                const data = await namakadeGetStreams(route.id, env, httpClient) || {streams: []}
+                return json({...data, streams: routeNamakadeStreams(data.streams, env.__ORIGIN)})
+            } catch (error) {
+                logResourceError(logger, 'Namakade stream failed', error)
+                return json({streams: []})
             }
         }
 
@@ -843,7 +891,12 @@ export function createWorkerHandler(options = {}) {
                 url = new URL(rest + url.search, url.origin)
                 if (addonConfig) env = mergeEnv(env, addonConfig)
             }
-            env = {...env, __VIEWER_COUNTRY: request.cf?.country || request.headers.get('cf-ipcountry') || ''}
+            env = {...env, __VIEWER_COUNTRY: request.cf?.country || request.headers.get('cf-ipcountry') || '', __ORIGIN: new URL(request.url).origin}
+            // Namakade video passthrough: must keep Range/206 headers, so it skips withCors/json handling.
+            if (url.pathname.startsWith('/nk/')) {
+                if (!['GET', 'HEAD'].includes(request.method)) return new Response('Method Not Allowed', {status: 405})
+                return await handleNamakadeMedia(request, url.pathname, options.fetcher ?? fetch)
+            }
             setMetaLangPref(String(env.META_LANG || env.ADDON_LANG || 'fa'))
             setUiLangPref(String(env.ADDON_LANG || 'fa'))
             if (request.method === 'OPTIONS') return withCors(new Response(null, {status: 204}))
@@ -918,6 +971,16 @@ export function createWorkerHandler(options = {}) {
                     }
                 } catch (e) {
                     logger.warn?.('FarsiPlex manifest attach failed', {message: e?.message})
+                }
+                try {
+                    if (isNamakadeEnabled(env)) {
+                        const lang = String(env.ADDON_LANG || env.CATALOG_LANG || 'fa').toLowerCase().startsWith('en') ? 'en' : 'fa'
+                        for (const c of namakadeManifestCatalogs(env, lang)) {
+                            if (!manifest.catalogs.some((x) => x.id === c.id)) manifest.catalogs.push(c)
+                        }
+                    }
+                } catch (e) {
+                    logger.warn?.('Namakade manifest attach failed', {message: e?.message})
                 }
                 response = json(manifest)
             } else if (url.pathname === '/tmdb/landing.json') {

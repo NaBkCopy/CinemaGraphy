@@ -121,10 +121,11 @@ function extractCards(html, linkRe) {
 
         let title = ''
         const alt = window.match(/alt=["']([^"']{2,120})["']/i)
-        const txt = window.match(
-            /<(?:div|span|p|h\d)[^>]*class=["'][^"']*(?:Titr|title|name|Txt|Caption|searchTxt)[^"']*["'][^>]*>([^<]{2,120})</i,
-        )
-        if (alt && alt[1].length > 1 && !/^image$/i.test(alt[1])) title = alt[1]
+        // Text after the link first: search results put a section heading ("TV SERIES") before the cards.
+        const titleRe = /<(?:div|span|p|h\d)[^>]*class=["'][^"']*(?:Titr|title|name|Txt|Caption|searchTxt)[^"']*["'][^>]*>([^<]{2,120})</gi
+        const isHeading = (t) => /^\s*(tv\s*series|series|movies?|shows?|live\s*tv|home\s*shows?)\s*$/i.test(t)
+        const txt = [...after.matchAll(titleRe), ...window.matchAll(titleRe)].find((x) => !isHeading(x[1]))
+        if (alt && alt[1].length > 1 && !/^image$/i.test(alt[1]) && !isHeading(alt[1])) title = alt[1]
         else if (txt) title = txt[1]
         else {
             const slug = href.split('?')[0].split('/').filter(Boolean).pop() || ''
@@ -229,7 +230,7 @@ async function listFromPath(base, listPath, linkRe, kind, type, httpClient) {
     return extractCards(html, linkRe).map((c) => toMeta(c, kind, type, null))
 }
 
-export async function namakadeListCatalog(catalogId, search, env, httpClient, publicBase = null) {
+export async function namakadeListCatalog(catalogId, search, env, httpClient, publicBase = null, options = {}) {
     const base = namakadeBase(env)
     const q = String(search || '').trim()
     const id = String(catalogId || '')
@@ -242,7 +243,7 @@ export async function namakadeListCatalog(catalogId, search, env, httpClient, pu
         const html = await fetchHtml(url, httpClient, 8_000)
         const cards = extractCards(
             html,
-            /href=["']((?:https?:\/\/[^"']+)?\/(?:series|shows|iran-1-movies|livetv)[^"']+)["']/gi,
+            /href=["']((?:https?:\/\/[^"']+)?\/(?:series|shows|iran-1-movies|best-1-movies|livetv)[^"']+)["']/gi,
         )
         const metas = []
         for (const c of cards) {
@@ -251,10 +252,20 @@ export async function namakadeListCatalog(catalogId, search, env, httpClient, pu
                 metas.push(toMeta(c, 'series', 'series'))
             } else if (/\/shows?\//i.test(path) && (id.includes('show') || id.includes('series'))) {
                 metas.push(toMeta(c, 'show', 'series'))
-            } else if (/\/iran-1-movies\//i.test(path) && id.includes('movie')) {
+            } else if (/\/(iran|best)-1-movies\//i.test(path) && id.includes('movie')) {
                 metas.push(toMeta(c, 'movie', 'movie'))
             } else if (/livetv|\/live/i.test(path) && id.includes('live')) {
                 metas.push(toMeta(c, 'live', 'tv'))
+            }
+        }
+        // Namakade uses Finglish names ("Paadeshahe Tulsa"): "tulsa king" finds nothing, "tulsa" does.
+        if (!metas.length && !options.noRetry) {
+            const word = q.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 4 && !['the', 'season', 'part'].includes(w))
+                .sort((a, b) => b.length - a.length)[0]
+            if (word && word !== q.toLowerCase()) {
+                const retry = await namakadeListCatalog(catalogId, word, env, httpClient, publicBase, {noRetry: true})
+                cacheSet(cacheKey, retry)
+                return retry
             }
         }
         const out = {metas}
@@ -622,7 +633,10 @@ export async function namakadeGetStreams(id, env, httpClient) {
     path = path.replace(/^\/serieses\//, '/series/')
 
     const html = await fetchHtml(base + path, httpClient)
-    const mp4s = extractMp4s(html)
+    // media.iranproud2.net mirror doesn't answer abroad; keep it only if it's the sole source.
+    const all = extractMp4s(html)
+    const live = all.filter((u) => !/media\.iranproud2?\.(net|com)/i.test(u))
+    const mp4s = live.length ? live : all
     return {
         streams: mp4s.map((url, i) => {
             const q = guessQualityFromUrl(url)
@@ -634,7 +648,9 @@ export async function namakadeGetStreams(id, env, httpClient) {
                 // CDN often requires site Referer; without it some clients only get a short bumper / fail.
                 behaviorHints: {
                     bingeGroup: 'namakade',
-                    notWebReady: false,
+                    // The CDN serves a 41 MB placeholder unless Referer is namakade.com; players only
+                    // send proxyHeaders (through the streaming server) when notWebReady is true.
+                    notWebReady: true,
                     proxyHeaders: {
                         request: {
                             Referer: base + '/',
