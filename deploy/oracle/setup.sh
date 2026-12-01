@@ -46,7 +46,11 @@ echo "$BRANCH" | sudo tee /etc/cinemagraphy-branch >/dev/null
 echo "== Settings file /etc/cinemagraphy.env (secrets live only here) =="
 if [ ! -f /etc/cinemagraphy.env ]; then
   sudo install -m 600 -o "$SVC_USER" -g "$SVC_USER" /dev/null /etc/cinemagraphy.env
-  printf 'PORT=7000\nHOST=127.0.0.1\nPUBLIC_BASE_URL=https://%s\n' "$DOMAIN" | sudo tee /etc/cinemagraphy.env >/dev/null
+  # F2Media and CartoonFlix throttle Oracle Cloud addresses to a few KB/s, so their *pages* are read
+  # through the Vercel relay (videos still play directly). Cinamatic never answers Oracle; it stays off.
+  printf 'PORT=7000\nHOST=127.0.0.1\nPUBLIC_BASE_URL=https://%s\nF2MEDIA_RELAY_URL=%s\nSITE_RELAY_HOSTS=cartoonflix.ir\nCINAMATIC_BASEURL=\n' \
+    "$DOMAIN" "${RELAY_URL:-https://cinema-graphy-gamma.vercel.app/api/f2relay}" | sudo tee /etc/cinemagraphy.env >/dev/null
+  echo "Add secrets with: sudo nano /etc/cinemagraphy.env  (TMDB_API_KEY=...)"
 fi
 
 echo "== systemd service, auto-update timer, Caddy site =="
