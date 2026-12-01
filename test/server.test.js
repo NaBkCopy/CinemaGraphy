@@ -31,3 +31,9 @@ test('server answers /health and the manifest with the forwarded https origin', 
         server.close()
     }
 })
+
+test('ADDON_NAME renames the addon in the manifest', async () => {
+    const {createWorkerManifest} = await import('../cloudflare/worker.js')
+    assert.equal(createWorkerManifest({ADDON_NAME: 'CopyStream'}).name, 'CopyStream')
+    assert.equal(createWorkerManifest({}).name, 'سینماگرافی')
+})
