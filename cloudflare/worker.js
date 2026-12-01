@@ -23,6 +23,14 @@ import {
     FARSIPLEX_MOVIE_CATALOG_ID,
     FARSIPLEX_SERIES_CATALOG_ID,
 } from '../sources/farsiplex.js'
+import {
+    isNamakadeEnabled,
+    namakadeManifestCatalogs,
+    namakadeListCatalog,
+    namakadeGetMeta,
+    namakadeGetStreams,
+    NAMAKADE_PREFIX,
+} from '../sources/namakade.js'
 import {ID_SEPARATOR, METADATA_SOURCE} from '../sources/source.js'
 import {findExternalMetaSource, findExternalStreamSource, formatStreamTitle, getExternalCatalogSources, getKitsuTitle, getTMDBMetaFa, getTMDBMetaByTmdbId, getTMDBDetails, getTMDBTitle, getLandingTmdbCatalogs, getTorrentStreams, modifyUrls, proxyExternalCatalog, proxyExternalMeta, proxyExternalStream, proxySubtitles, translateCatalogName, buildOrderedExternalCatalogs, classifyExternalCatalogSource, rewriteTmdbImageUrls, parseTmdbImageProxyPath, enrichMetaWithFaTmdb, enrichCatalogMetasWithoutRpdb, setMetaLangPref, setUiLangPref} from '../utils.js'
 import {landingUrlsFromRequest, renderLandingPage, renderConfigurePage, renderGuidePage} from '../landing.js'
@@ -87,8 +95,8 @@ export function createWorkerManifest(env = {}) {
         }),
         resources: [
             'catalog',
-            {name: 'meta', types: ['series', 'movie', 'tv'], idPrefixes: [ADDON_PREFIX, 'tt', 'tmdb:', 'kitsu:', FARSIPLEX_PREFIX]},
-            {name: 'stream', types: ['series', 'movie', 'tv'], idPrefixes: [ADDON_PREFIX, 'tt', 'kitsu:', 'tmdb:', FARSIPLEX_PREFIX]},
+            {name: 'meta', types: ['series', 'movie', 'tv'], idPrefixes: [ADDON_PREFIX, 'tt', 'tmdb:', 'kitsu:', FARSIPLEX_PREFIX, NAMAKADE_PREFIX]},
+            {name: 'stream', types: ['series', 'movie', 'tv'], idPrefixes: [ADDON_PREFIX, 'tt', 'kitsu:', 'tmdb:', FARSIPLEX_PREFIX, NAMAKADE_PREFIX]},
             {name: 'subtitles', types: ['series', 'movie'], idPrefixes: [ADDON_PREFIX, 'tt', 'kitsu:', 'tmdb:', FARSIPLEX_PREFIX]},
         ],
         types: ['movie', 'series', 'tv'],
@@ -307,6 +315,14 @@ async function catalogResponse(route, providers, logger, env = {}, httpClient) {
                     return json({metas: []})
                 }
             }
+            if (String(route.id || '').startsWith('namakade_') && isNamakadeEnabled(env)) {
+                try {
+                    return json(await namakadeListCatalog(route.id, extra.search || '', env, httpClient) || {metas: []})
+                } catch (error) {
+                    logResourceError(logger, 'Namakade catalog failed', error)
+                    return json({metas: []})
+                }
+            }
             if (route.id === F2TURKISH_CATALOG_ID && isF2TurkishEnabled(env)) {
                 return json(await f2turkishListCatalog(route.id, extra.search || '', env, httpClient) || {metas: []})
             }
@@ -369,6 +385,16 @@ async function metaResponse(route, providers, services, env, requestUrl, logger,
                 if (data?.meta) return json(data)
             } catch (error) {
                 logResourceError(logger, 'FarsiPlex meta failed', error)
+            }
+        }
+
+        if (String(route.id || '').startsWith(NAMAKADE_PREFIX) && isNamakadeEnabled(env)) {
+            try {
+                const lang = String(env.ADDON_LANG || 'fa').toLowerCase().startsWith('en') ? 'en' : 'fa'
+                const data = await namakadeGetMeta(route.id, env, httpClient, null, lang)
+                if (data?.meta) return json(data)
+            } catch (error) {
+                logResourceError(logger, 'Namakade meta failed', error)
             }
         }
 
@@ -774,6 +800,14 @@ async function streamResponse(route, providers, services, logger, httpClient, en
                 logResourceError(logger, 'FarsiPlex stream failed', error)
             }
         }
+        if (String(route.id || '').startsWith(NAMAKADE_PREFIX) && isNamakadeEnabled(env)) {
+            try {
+                return json(await namakadeGetStreams(route.id, env, httpClient) || {streams: []})
+            } catch (error) {
+                logResourceError(logger, 'Namakade stream failed', error)
+                return json({streams: []})
+            }
+        }
 
         if (!['movie', 'series', 'tv'].includes(route.type)) return json({streams: []})
         // Edge Cache API — second request for same episode is near-instant (like warm Vercel)
@@ -918,6 +952,16 @@ export function createWorkerHandler(options = {}) {
                     }
                 } catch (e) {
                     logger.warn?.('FarsiPlex manifest attach failed', {message: e?.message})
+                }
+                try {
+                    if (isNamakadeEnabled(env)) {
+                        const lang = String(env.ADDON_LANG || env.CATALOG_LANG || 'fa').toLowerCase().startsWith('en') ? 'en' : 'fa'
+                        for (const c of namakadeManifestCatalogs(env, lang)) {
+                            if (!manifest.catalogs.some((x) => x.id === c.id)) manifest.catalogs.push(c)
+                        }
+                    }
+                } catch (e) {
+                    logger.warn?.('Namakade manifest attach failed', {message: e?.message})
                 }
                 response = json(manifest)
             } else if (url.pathname === '/tmdb/landing.json') {
