@@ -1,4 +1,5 @@
 {
+  "regions": ["arn1"],
   "rewrites": [
     {"source": "/api/f2relay", "destination": "/api/f2relay"},
     {"source": "/", "destination": "/api/index"},
