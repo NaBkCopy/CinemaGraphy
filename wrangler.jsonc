@@ -10,6 +10,7 @@
     "DEV_MODE": "false",
     "F2MEDIA_BASEURL": "https://www.film2med.top",
     "F2MEDIA_RELAY_URL": "https://cinema-graphy-gamma.vercel.app/api/f2relay",
+    "ADDON_BACKEND_URL": "https://cinema-graphy-gamma.vercel.app/api/addon",
     "ENABLE_NAMAKADE": "1",
     "ENABLE_CARTOONFLIX": "1",
     "ENABLE_PERSIANHIVE": "1",

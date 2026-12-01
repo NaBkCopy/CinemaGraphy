@@ -12,6 +12,10 @@
       "destination": "/api/f2mstream"
     },
     {
+      "source": "/api/addon",
+      "destination": "/api/addon"
+    },
+    {
       "source": "/",
       "destination": "/api/index"
     },
@@ -23,6 +27,10 @@
   "functions": {
     "api/f2mstream.js": {
       "maxDuration": 300
+    },
+    "api/addon.js": {
+      "maxDuration": 60,
+      "includeFiles": "wrangler.jsonc"
     }
   }
 }
