@@ -6,6 +6,8 @@ const BROWSER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36
 
 export const DIAG_TARGETS = [
     {key: 'f2media', envKey: 'F2MEDIA_BASEURL', path: '/wp-json/wp/v2/posts?search=avatar&per_page=3'},
+    {key: 'f2media-html', envKey: 'F2MEDIA_BASEURL', path: '/?s=avatar'},
+    {key: 'f2media-page', envKey: 'F2MEDIA_BASEURL', path: '/4223/avatar-2009-farsi-dubbed/'},
     {key: 'cinamatic', envKey: 'CINAMATIC_BASEURL', path: '/?s=avatar'},
     {key: 'aslmoviez', envKey: 'ASLMOVIEZ_BASEURL', path: '/?s=avatar'},
     {key: 'serialblog', envKey: 'SERIALBLOG_BASEURL', path: '/?s=avatar'},

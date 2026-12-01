@@ -44,7 +44,8 @@ export default class HtmlSource extends Source {
         return {
             headers: {
                 Accept: 'text/html,application/xhtml+xml',
-                'User-Agent': 'Mozilla/5.0 (compatible; StremioIRProviders/2.3)',
+                // Several sites (AslMoviez) return 403 to non-browser user agents
+                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
             },
             timeout: REQUEST_TIMEOUT_MS,
         }

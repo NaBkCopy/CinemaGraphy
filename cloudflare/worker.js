@@ -28,7 +28,7 @@ import {findExternalMetaSource, findExternalStreamSource, formatStreamTitle, get
 import {landingUrlsFromRequest, renderLandingPage, renderConfigurePage, renderGuidePage} from '../landing.js'
 import {createFetchHttpClient} from './http-client.js'
 import {createWorkerProxyConfig, handleProxyRequest} from './proxy.js'
-import {decodeAddonConfig, mergeEnv} from './config.js'
+import {decodeAddonConfig, mergeEnv, PROVIDER_KEY_TO_ENV} from './config.js'
 import {runSourceDiagnostics} from './diag.js'
 
 const ADDON_PREFIX = 'ip'
@@ -65,14 +65,17 @@ export function createWorkerLogger(env = {}) {
 
 export function createWorkerManifest(env = {}) {
     const developmentSuffix = env.DEV_MODE === 'true' ? ' - DEV' : ''
+    const rawSuffix = String(env.ADDON_NAME_SUFFIX || '').trim()
+    const nameSuffix = rawSuffix ? ` · ${rawSuffix.replace(/^[·\s-]+/, '')}` : ''
     return {
         id: 'com.cinemagraphy.stremio',
         version: ADDON_VERSION,
         contactEmail: 'thenerdcow@gmail.com',
         description: 'سینماگرافی — دانلود و تماشای فیلم و سریال از منابع ایرانی و بین‌المللی.',
         logo: 'https://raw.githubusercontent.com/TheNerdCow/CinemaGraphy/refs/heads/master/logo.png',
-        name: `سینماگرافی${developmentSuffix}`,
-        catalogs: CATALOGS.flatMap((cfg) => {
+        name: `${String(env.ADDON_LANG || 'fa').toLowerCase().startsWith('en') ? 'CinemaGraphy' : 'سینماگرافی'}${nameSuffix}${developmentSuffix}`,
+        // Only list catalogs for providers that have a site address; others would always come back empty
+        catalogs: CATALOGS.filter((cfg) => String(env[PROVIDER_KEY_TO_ENV[cfg.key]] || '').trim() || cfg.key === 'animex').flatMap((cfg) => {
             const types = cfg.catalogType === 'tv' ? ['tv'] : ['movie', 'series']
             return types.map((type) => ({
                 name: `${cfg.name}${developmentSuffix}`,
@@ -191,6 +194,20 @@ async function handleTmdbImageProxy(request, size, filePath, fetcher = fetch) {
     } catch {
         return new Response('proxy failed', {status: 502, headers: {'content-type': 'text/plain'}})
     }
+}
+
+/** Some sites (e.g. Cinamatic) now hide download links behind a login; those "streams" just open a sign-in page. */
+export function isLoginWallUrl(value) {
+    try {
+        const u = new URL(String(value || ''))
+        return /\/(panel\/)?(sign-?in|login|register|my-account)(\/|$)|wp-login\.php/i.test(u.pathname)
+    } catch {
+        return false
+    }
+}
+
+export function dropLoginWallStreams(streams) {
+    return Array.isArray(streams) ? streams.filter((s) => !s?.url || !isLoginWallUrl(s.url)) : streams
 }
 
 function json(value, status = 200) {
@@ -643,7 +660,7 @@ async function streamsByTitle(title, type, season, episode, providers, env = {},
             const movieData = await provider.getMovieData(match.type || type, match.id)
             if (!movieData) return {key: provider.key, streams: []}
             const videoId = season && episode ? `${match.id}:${season}:${episode}` : null
-            const links = provider.getLinks(match.type || type, videoId, movieData)
+            const links = dropLoginWallStreams(provider.getLinks(match.type || type, videoId, movieData))
             return {
                 key: provider.key,
                 streams: (Array.isArray(links) ? links : []).map((link) => ({
@@ -744,7 +761,7 @@ async function streamResponse(route, providers, services, logger, httpClient, en
         const parsedId = parseWorkerAddonId(route.id, providers)
         if (parsedId) {
             const movieData = await parsedId.provider.getMovieData(route.type, parsedId.providerItemId)
-            let streams = movieData ? parsedId.provider.getLinks(route.type, parsedId.videoId, movieData) : []
+            let streams = dropLoginWallStreams(movieData ? parsedId.provider.getLinks(route.type, parsedId.videoId, movieData) : [])
             if (Array.isArray(streams)) {
                 streams = streams.map((link) => ({...link, title: formatStreamTitle({providerKey: parsedId.provider.key, quality: link.quality, size: link.size, audioType: link.audioType, extraText: link.title, url: link.url})}))
             }
@@ -919,6 +936,30 @@ export function createWorkerHandler(options = {}) {
                 response = await handleTmdbImageProxy(request, slash >= 0 ? rest.slice(0, slash) : rest, slash >= 0 ? rest.slice(slash + 1) : '', options.fetcher ?? fetch)
             } else if (url.pathname === '/diag/sources') {
                 response = json(await runSourceDiagnostics(env, options.fetcher ?? fetch))
+            } else if (url.pathname === '/diag/search') {
+                // Runs the real scrapers: search -> first result's page -> link count, per provider
+                const httpClient = options.httpClient ?? createFetchHttpClient(options.fetcher ?? fetch)
+                const providers = (options.providers ?? createWorkerProviders({env, logger, httpClient})).filter((p) => p.baseUrl)
+                const q = String(url.searchParams.get('q') || 'avatar').slice(0, 80)
+                const results = await Promise.all(providers.map(async (provider) => {
+                    const t0 = Date.now()
+                    try {
+                        const hits = await provider.search(q)
+                        const first = Array.isArray(hits) ? hits[0] : null
+                        let links = null
+                        let loginWall = 0
+                        if (first) {
+                            const data = await provider.getMovieData(first.type || 'movie', first.id)
+                            const all = data ? provider.getLinks(first.type || 'movie', null, data) : []
+                            links = Array.isArray(all) ? all.length : 0
+                            loginWall = Array.isArray(all) ? all.filter((l) => isLoginWallUrl(l?.url)).length : 0
+                        }
+                        return {key: provider.key, ms: Date.now() - t0, hits: Array.isArray(hits) ? hits.length : 0, first: first ? {name: first.name, type: first.type} : null, links, loginWall}
+                    } catch (error) {
+                        return {key: provider.key, ms: Date.now() - t0, error: String(error?.message || error)}
+                    }
+                }))
+                response = json({q, results})
             } else if (url.pathname === '/health') {
                 response = new Response('ok', {headers: {'content-type': 'text/plain; charset=utf-8'}})
             } else if (url.pathname === `/${createWorkerProxyConfig(env).path}`) {
