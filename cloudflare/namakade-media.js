@@ -35,7 +35,9 @@ export async function handleNamakadeMedia(request, pathname, fetcher = fetch) {
     const headers = {Referer: 'https://namakade.com/', 'User-Agent': UA, Accept: '*/*'}
     const range = request.headers.get('range')
     if (range) headers.Range = range
-    const upstream = await fetcher(`https://${MEDIA_HOST}${path}`, {method: request.method === 'HEAD' ? 'HEAD' : 'GET', headers, redirect: 'follow'})
+    // cache: 'no-store' — on a cache miss Cloudflare would otherwise pull the whole file before
+    // closing a ranged response, which left seeks hanging ~1 minute.
+    const upstream = await fetcher(`https://${MEDIA_HOST}${path}`, {method: request.method === 'HEAD' ? 'HEAD' : 'GET', headers, redirect: 'follow', cache: 'no-store'})
     const out = new Headers()
     for (const h of PASS_HEADERS) {
         const v = upstream.headers.get(h)
@@ -43,6 +45,31 @@ export async function handleNamakadeMedia(request, pathname, fetcher = fetch) {
     }
     if (!out.has('accept-ranges')) out.set('accept-ranges', 'bytes')
     out.set('access-control-allow-origin', '*')
-    out.set('cache-control', 'public, max-age=86400')
-    return new Response(request.method === 'HEAD' ? null : upstream.body, {status: upstream.status, headers: out})
+    out.set('cache-control', 'no-store')
+    if (request.method === 'HEAD') return new Response(null, {status: upstream.status, headers: out})
+    return new Response(capBody(upstream.body, Number(upstream.headers.get('content-length'))), {status: upstream.status, headers: out})
+}
+
+/** End the stream as soon as Content-Length bytes are sent, even if upstream keeps the connection open. */
+function capBody(body, length) {
+    if (!body || !Number.isFinite(length) || length <= 0) return body
+    const reader = body.getReader()
+    let sent = 0
+    return new ReadableStream({
+        async pull(controller) {
+            const {done, value} = await reader.read()
+            if (done) return controller.close()
+            const room = length - sent
+            const chunk = value.byteLength > room ? value.subarray(0, room) : value
+            sent += chunk.byteLength
+            controller.enqueue(chunk)
+            if (sent >= length) {
+                controller.close()
+                reader.cancel().catch(() => {})
+            }
+        },
+        cancel(reason) {
+            return reader.cancel(reason)
+        },
+    })
 }
