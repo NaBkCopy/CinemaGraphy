@@ -152,3 +152,12 @@ test('applyDubPreference puts Persian dub first and DUB_ONLY hides the rest', as
     assert.deepEqual(applyDubPreference(list, {DUB_ONLY: '1'}).map((s) => s.url), ['b', 'https://h/Dubbed/c.mkv'])
     assert.ok(applyDubPreference(list, {}).every((s) => !('audioType' in s)))
 })
+
+test('Iran-only mirrors are hidden for viewers outside Iran', async () => {
+    const {applyDubPreference} = await import('../cloudflare/worker.js')
+    const list = [{url: 'https://dls4.irankala-dlhost-th.top/DonyayeSerial/Dubbed/a.mkv', title: 'dub'}, {url: 'https://cdn.asldl.site/b.mkv', title: 'sub'}]
+    assert.deepEqual(applyDubPreference(list, {__VIEWER_COUNTRY: 'SE'}).map((s) => s.url), ['https://cdn.asldl.site/b.mkv'])
+    assert.equal(applyDubPreference(list, {__VIEWER_COUNTRY: 'IR'}).length, 2)
+    assert.equal(applyDubPreference(list, {__VIEWER_COUNTRY: 'SE', SHOW_IRAN_ONLY: '1'}).length, 2)
+    assert.equal(applyDubPreference(list, {}).length, 2)
+})

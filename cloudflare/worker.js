@@ -244,6 +244,10 @@ function rankFromTitle(title) {
     return -1
 }
 const DUB_HINT = /دوبله|dubbed|persian dub/i
+const IRAN_ONLY_HOSTS = /(^|\.)(irankala-dlhost[a-z0-9-]*\.top|varzeshha\d*-uploader\.top)$/i
+function hostOf(url) {
+    try { return new URL(String(url || '')).hostname } catch { return '' }
+}
 
 /** Persian dub first (the addon's main purpose); DUB_ONLY=1 hides everything else. */
 export function applyDubPreference(streams, env = {}) {
@@ -252,7 +256,14 @@ export function applyDubPreference(streams, env = {}) {
     const dubbed = streams.filter(isDub)
     const rest = streams.filter((s) => !isDub(s))
     const dubOnly = isConfigFlagOn(env, 'DUB_ONLY')
-    return (dubOnly ? dubbed : [...dubbed, ...rest]).map(({audioType, ...stream}) => stream)
+    const list = (dubOnly ? dubbed : [...dubbed, ...rest]).map(({audioType, ...stream}) => stream)
+    // Some download mirrors answer only Iranian IPs (503 "use an Iranian IP" elsewhere). Stremio/Nuvio
+    // ask for streams from the viewer's own device, so the request country tells us if they would play.
+    const country = String(env.__VIEWER_COUNTRY || '').toUpperCase()
+    if (country && country !== 'IR' && !isConfigFlagOn(env, 'SHOW_IRAN_ONLY')) {
+        return list.filter((stream) => !IRAN_ONLY_HOSTS.test(hostOf(stream?.url)))
+    }
+    return list
 }
 
 function sortByQuality(streams) {
@@ -830,6 +841,7 @@ export function createWorkerHandler(options = {}) {
                 url = new URL(rest + url.search, url.origin)
                 if (addonConfig) env = mergeEnv(env, addonConfig)
             }
+            env = {...env, __VIEWER_COUNTRY: request.cf?.country || request.headers.get('cf-ipcountry') || ''}
             setMetaLangPref(String(env.META_LANG || env.ADDON_LANG || 'fa'))
             setUiLangPref(String(env.ADDON_LANG || 'fa'))
             if (request.method === 'OPTIONS') return withCors(new Response(null, {status: 204}))
