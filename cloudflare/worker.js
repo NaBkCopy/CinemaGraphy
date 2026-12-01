@@ -50,6 +50,9 @@ import {
     PERSIANHIVE_PREFIX, isPersianhiveEnabled, persianhiveManifestCatalogs, persianhiveListCatalog,
     persianhiveGetMeta, persianhiveGetStreams,
 } from '../sources/persianhive.js'
+import {
+    IRTV4U_PREFIX, isIrtv4uEnabled, irtv4uManifestCatalogs, irtv4uListCatalog, irtv4uGetMeta, irtv4uGetStreams,
+} from '../sources/irtv4u.js'
 import {createSiteRelayClient} from './f2-relay.js'
 
 const ADDON_PREFIX = 'ip'
@@ -107,8 +110,8 @@ export function createWorkerManifest(env = {}) {
         }),
         resources: [
             'catalog',
-            {name: 'meta', types: ['series', 'movie', 'tv'], idPrefixes: [ADDON_PREFIX, 'tt', 'tmdb:', 'kitsu:', FARSIPLEX_PREFIX, NAMAKADE_PREFIX, CARTOONFLIX_PREFIX, PERSIANHIVE_PREFIX]},
-            {name: 'stream', types: ['series', 'movie', 'tv'], idPrefixes: [ADDON_PREFIX, 'tt', 'kitsu:', 'tmdb:', FARSIPLEX_PREFIX, NAMAKADE_PREFIX, CARTOONFLIX_PREFIX, PERSIANHIVE_PREFIX]},
+            {name: 'meta', types: ['series', 'movie', 'tv'], idPrefixes: [ADDON_PREFIX, 'tt', 'tmdb:', 'kitsu:', FARSIPLEX_PREFIX, NAMAKADE_PREFIX, CARTOONFLIX_PREFIX, PERSIANHIVE_PREFIX, IRTV4U_PREFIX]},
+            {name: 'stream', types: ['series', 'movie', 'tv'], idPrefixes: [ADDON_PREFIX, 'tt', 'kitsu:', 'tmdb:', FARSIPLEX_PREFIX, NAMAKADE_PREFIX, CARTOONFLIX_PREFIX, PERSIANHIVE_PREFIX, IRTV4U_PREFIX]},
             {name: 'subtitles', types: ['series', 'movie'], idPrefixes: [ADDON_PREFIX, 'tt', 'kitsu:', 'tmdb:', FARSIPLEX_PREFIX]},
         ],
         types: ['movie', 'series', 'tv'],
@@ -335,6 +338,14 @@ async function catalogResponse(route, providers, logger, env = {}, httpClient) {
                     return json({metas: []})
                 }
             }
+            if (String(route.id || '').startsWith('irtv4u_') && isIrtv4uEnabled(env)) {
+                try {
+                    return json(await irtv4uListCatalog(route.id, extra.search || '', env, createSiteRelayClient(httpClient, env), extra.skip))
+                } catch (error) {
+                    logResourceError(logger, 'IRTV4U catalog failed', error)
+                    return json({metas: []})
+                }
+            }
             if (String(route.id || '').startsWith('persianhive_') && isPersianhiveEnabled(env)) {
                 try {
                     return json(await persianhiveListCatalog(route.id, extra.search || '', env, createSiteRelayClient(httpClient, env), extra.skip))
@@ -422,6 +433,14 @@ async function metaResponse(route, providers, services, env, requestUrl, logger,
                 if (data?.meta) return json(data)
             } catch (error) {
                 logResourceError(logger, 'CartoonFlix meta failed', error)
+            }
+        }
+        if (String(route.id || '').startsWith(IRTV4U_PREFIX) && isIrtv4uEnabled(env)) {
+            try {
+                const data = await irtv4uGetMeta(route.id, env, createSiteRelayClient(httpClient, env))
+                if (data?.meta) return json(data)
+            } catch (error) {
+                logResourceError(logger, 'IRTV4U meta failed', error)
             }
         }
         if (String(route.id || '').startsWith(PERSIANHIVE_PREFIX) && isPersianhiveEnabled(env)) {
@@ -873,6 +892,14 @@ async function streamResponse(route, providers, services, logger, httpClient, en
                 return json({streams: []})
             }
         }
+        if (String(route.id || '').startsWith(IRTV4U_PREFIX) && isIrtv4uEnabled(env)) {
+            try {
+                return json(await irtv4uGetStreams(route.id, env, createSiteRelayClient(httpClient, env)))
+            } catch (error) {
+                logResourceError(logger, 'IRTV4U stream failed', error)
+                return json({streams: []})
+            }
+        }
         if (String(route.id || '').startsWith(PERSIANHIVE_PREFIX) && isPersianhiveEnabled(env)) {
             try {
                 return json(await persianhiveGetStreams(route.id, env, createSiteRelayClient(httpClient, env)))
@@ -1047,7 +1074,7 @@ export function createWorkerHandler(options = {}) {
                 }
                 try {
                     const lang = String(env.ADDON_LANG || env.CATALOG_LANG || 'fa').toLowerCase().startsWith('en') ? 'en' : 'fa'
-                    for (const c of [...cartoonflixManifestCatalogs(env, lang), ...persianhiveManifestCatalogs(env, lang)]) {
+                    for (const c of [...cartoonflixManifestCatalogs(env, lang), ...persianhiveManifestCatalogs(env, lang), ...irtv4uManifestCatalogs(env, lang)]) {
                         if (!manifest.catalogs.some((x) => x.id === c.id)) manifest.catalogs.push(c)
                     }
                 } catch (e) {
