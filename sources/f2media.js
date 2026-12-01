@@ -12,6 +12,7 @@ const F2MEDIA_HOSTS = [
     'film2media.top',
     'film2media.pw',
     'f2m.site',
+    'rayanvand.top',
 ]
 function normHost(host) {
     return String(host || '').replace(/^www\./i, '').toLowerCase()
