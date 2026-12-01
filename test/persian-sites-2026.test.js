@@ -161,3 +161,10 @@ test('Iran-only mirrors are hidden for viewers outside Iran', async () => {
     assert.equal(applyDubPreference(list, {__VIEWER_COUNTRY: 'SE', SHOW_IRAN_ONLY: '1'}).length, 2)
     assert.equal(applyDubPreference(list, {}).length, 2)
 })
+
+test('FarsiPlex reads the tokenised mirror from its JW Player page', async () => {
+    const {parsePlayerFile} = await import('../sources/farsiplex.js')
+    const html = '<script>var jw = {"file":"https:\\/\\/pl.farsiplex.buzz\\/movies\\/1405\\/a-480.new.mp4?md5=Tok","file2":"https:\\/\\/pl.farsiland.buzz\\/b.mp4"};</script>'
+    assert.equal(parsePlayerFile(html), 'https://pl.farsiplex.buzz/movies/1405/a-480.new.mp4?md5=Tok')
+    assert.equal(parsePlayerFile('nothing'), null)
+})

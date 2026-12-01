@@ -304,6 +304,34 @@ function extractSourceFromEmbed(embedUrl) {
     return null
 }
 
+function hostLabel(url) {
+    try { return new URL(url).hostname } catch { return 'farsiplex' }
+}
+
+/** Parse `var jw = {"file": "...", "file2": "..."}` from the FarsiPlex JW Player page. */
+export function parsePlayerFile(html) {
+    const text = String(html || '')
+    const pick = (key) => {
+        const m = text.match(new RegExp(`"${key}"\\s*:\\s*"((?:[^"\\\\]|\\\\.)*)"`))
+        if (!m) return null
+        try { return JSON.parse(`"${m[1]}"`) } catch { return m[1].replace(/\\\//g, '/') }
+    }
+    const file = pick('file')
+    if (file && /^https?:\/\//i.test(file)) return file
+    const file2 = pick('file2')
+    return file2 && /^https?:\/\//i.test(file2) ? file2 : null
+}
+
+async function resolvePlayerFile(embedUrl, base, httpClient) {
+    try {
+        const url = new URL(embedUrl, base + '/').toString()
+        const html = await fetchText(url, httpClient, 10_000, base + '/')
+        return parsePlayerFile(html)
+    } catch {
+        return null
+    }
+}
+
 function qualityFromUrl(url) {
     const s = String(url || '').toLowerCase()
     if (/2160|4k/.test(s)) return '2160p'
@@ -324,13 +352,16 @@ async function resolveStreams(postId, type, env, httpClient) {
             const data = await fetchJson(api, httpClient, 12_000, base + '/')
             const embed = data?.embed_url
             if (!embed) continue
-            const src = extractSourceFromEmbed(embed)
+            const raw = extractSourceFromEmbed(embed)
+            // The raw source host (cdn2.farsiland.com) no longer resolves; the site's own player page
+            // swaps it for a tokenised mirror (pl.farsiplex.buzz / pl.farsiland.buzz). Read that.
+            const src = (await resolvePlayerFile(embed, base, httpClient)) || raw
             if (!src || seen.has(src)) continue
             seen.add(src)
             const q = qualityFromUrl(src)
             streams.push({
                 name: `🇮🇷 FarsiPlex · ${q}`,
-                title: `FarsiPlex\n${q} · MP4 · cdn.farsiland`,
+                title: `FarsiPlex\n${q} · MP4 · ${hostLabel(src)}`,
                 url: src,
                 behaviorHints: {
                     notWebReady: false,
