@@ -41,6 +41,17 @@ import {runSourceDiagnostics} from './diag.js'
 import {createF2RelayClient} from './f2-relay.js'
 import {namakadeStreamsForTitle} from './namakade-match.js'
 import {routeNamakadeStreams, handleNamakadeMedia} from './namakade-media.js'
+import {handleHlsPassthrough} from './hls-passthrough.js'
+import {
+    CARTOONFLIX_PREFIX, isCartoonflixEnabled, cartoonflixManifestCatalogs, cartoonflixListCatalog,
+    cartoonflixGetMeta, cartoonflixGetStreams, cartoonflixStreamsForTitle,
+} from '../sources/cartoonflix.js'
+import {
+    PERSIANHIVE_PREFIX, isPersianhiveEnabled, persianhiveManifestCatalogs, persianhiveListCatalog,
+    persianhiveGetMeta, persianhiveGetStreams,
+} from '../sources/persianhive.js'
+import {isFilm2movieEnabled, film2movieStreamsForTitle} from '../sources/film2movie.js'
+import {createSiteRelayClient} from './f2-relay.js'
 
 const ADDON_PREFIX = 'ip'
 const ADDON_VERSION = '3.2.20'
@@ -97,8 +108,8 @@ export function createWorkerManifest(env = {}) {
         }),
         resources: [
             'catalog',
-            {name: 'meta', types: ['series', 'movie', 'tv'], idPrefixes: [ADDON_PREFIX, 'tt', 'tmdb:', 'kitsu:', FARSIPLEX_PREFIX, NAMAKADE_PREFIX]},
-            {name: 'stream', types: ['series', 'movie', 'tv'], idPrefixes: [ADDON_PREFIX, 'tt', 'kitsu:', 'tmdb:', FARSIPLEX_PREFIX, NAMAKADE_PREFIX]},
+            {name: 'meta', types: ['series', 'movie', 'tv'], idPrefixes: [ADDON_PREFIX, 'tt', 'tmdb:', 'kitsu:', FARSIPLEX_PREFIX, NAMAKADE_PREFIX, CARTOONFLIX_PREFIX, PERSIANHIVE_PREFIX]},
+            {name: 'stream', types: ['series', 'movie', 'tv'], idPrefixes: [ADDON_PREFIX, 'tt', 'kitsu:', 'tmdb:', FARSIPLEX_PREFIX, NAMAKADE_PREFIX, CARTOONFLIX_PREFIX, PERSIANHIVE_PREFIX]},
             {name: 'subtitles', types: ['series', 'movie'], idPrefixes: [ADDON_PREFIX, 'tt', 'kitsu:', 'tmdb:', FARSIPLEX_PREFIX]},
         ],
         types: ['movie', 'series', 'tv'],
@@ -317,6 +328,22 @@ async function catalogResponse(route, providers, logger, env = {}, httpClient) {
                     return json({metas: []})
                 }
             }
+            if (String(route.id || '').startsWith('cartoonflix_') && isCartoonflixEnabled(env)) {
+                try {
+                    return json(await cartoonflixListCatalog(route.id, extra.search || '', env, createSiteRelayClient(httpClient, env), extra.skip))
+                } catch (error) {
+                    logResourceError(logger, 'CartoonFlix catalog failed', error)
+                    return json({metas: []})
+                }
+            }
+            if (String(route.id || '').startsWith('persianhive_') && isPersianhiveEnabled(env)) {
+                try {
+                    return json(await persianhiveListCatalog(route.id, extra.search || '', env, createSiteRelayClient(httpClient, env), extra.skip))
+                } catch (error) {
+                    logResourceError(logger, 'PersianHive catalog failed', error)
+                    return json({metas: []})
+                }
+            }
             if (String(route.id || '').startsWith('namakade_') && isNamakadeEnabled(env)) {
                 try {
                     return json(await namakadeListCatalog(route.id, extra.search || '', env, httpClient) || {metas: []})
@@ -390,6 +417,22 @@ async function metaResponse(route, providers, services, env, requestUrl, logger,
             }
         }
 
+        if (String(route.id || '').startsWith(CARTOONFLIX_PREFIX) && isCartoonflixEnabled(env)) {
+            try {
+                const data = await cartoonflixGetMeta(route.id, env, createSiteRelayClient(httpClient, env))
+                if (data?.meta) return json(data)
+            } catch (error) {
+                logResourceError(logger, 'CartoonFlix meta failed', error)
+            }
+        }
+        if (String(route.id || '').startsWith(PERSIANHIVE_PREFIX) && isPersianhiveEnabled(env)) {
+            try {
+                const data = await persianhiveGetMeta(route.id, env, createSiteRelayClient(httpClient, env))
+                if (data?.meta) return json(data)
+            } catch (error) {
+                logResourceError(logger, 'PersianHive meta failed', error)
+            }
+        }
         if (String(route.id || '').startsWith(NAMAKADE_PREFIX) && isNamakadeEnabled(env)) {
             try {
                 const lang = String(env.ADDON_LANG || 'fa').toLowerCase().startsWith('en') ? 'en' : 'fa'
@@ -754,10 +797,12 @@ async function imdbStreamResponse(type, id, providers, services, env, httpClient
         } catch { /* ignore */ }
     }
     const namakadePromise = namakadeTitleStreams(title, type, parsed.season, parsed.episode, env, httpClient)
+    const cartoonPromise = cartoonflixTitleStreams({imdbId: parsed.imdbId, title, year: extractYearHint(title), type, season: parsed.season, episode: parsed.episode}, env, httpClient)
+    const f2mPromise = film2movieTitleStreams({imdbId: parsed.imdbId, title, year: extractYearHint(title), type, season: parsed.season, episode: parsed.episode}, env, httpClient)
     const streams = title ? await streamsByTitle(title, type, parsed.season, parsed.episode, providers, env, {imdbId: parsed.imdbId, year: extractYearHint(title)}) : []
     let torrent = []
     try { torrent = await torrentPromise } catch { torrent = [] }
-    return json({streams: applyDubPreference([...streams, ...await namakadePromise, ...torrent], env)})
+    return json({streams: applyDubPreference([...await cartoonPromise, ...await f2mPromise, ...streams, ...await namakadePromise, ...torrent], env)})
 }
 
 function parseKitsuId(value) {
@@ -790,8 +835,24 @@ async function tmdbStreamResponse(type, id, providers, httpClient, apiKey, env, 
     const torrentId = imdbId ? (parsed.season != null && parsed.episode != null ? `${imdbId}:${parsed.season}:${parsed.episode}` : imdbId) : id
     const torrentPromise = getTorrentStreams(type, torrentId, env, httpClient, logger).catch(() => [])
     const namakadePromise = namakadeTitleStreams(title, type, parsed.season, parsed.episode, env, httpClient)
+    const cartoonPromise = cartoonflixTitleStreams({imdbId, title, type, season: parsed.season, episode: parsed.episode}, env, httpClient)
+    const f2mPromise = film2movieTitleStreams({imdbId, title, type, season: parsed.season, episode: parsed.episode}, env, httpClient)
     const streams = title ? await streamsByTitle(title, type, parsed.season, parsed.episode, providers, env) : []
-    return json({streams: applyDubPreference([...streams, ...await namakadePromise, ...await torrentPromise], env)})
+    return json({streams: applyDubPreference([...await cartoonPromise, ...await f2mPromise, ...streams, ...await namakadePromise, ...await torrentPromise], env)})
+}
+
+/** CartoonFlix (all Persian dub) for IMDb/TMDB titles; bounded so it never holds up the rest. */
+function cartoonflixTitleStreams(query, env, httpClient) {
+    if (!isCartoonflixEnabled(env) || (!query.imdbId && !query.title)) return Promise.resolve([])
+    const work = cartoonflixStreamsForTitle(query, env, createSiteRelayClient(httpClient, env)).catch(() => [])
+    return Promise.race([work, new Promise((resolve) => setTimeout(() => resolve([]), 15_000))])
+}
+
+/** Film2Movie Persian dubs for IMDb/TMDB titles; bounded like CartoonFlix. */
+function film2movieTitleStreams(query, env, httpClient) {
+    if (!isFilm2movieEnabled(env) || !query.title) return Promise.resolve([])
+    const work = film2movieStreamsForTitle(query, env, createSiteRelayClient(httpClient, env)).catch(() => [])
+    return Promise.race([work, new Promise((resolve) => setTimeout(() => resolve([]), 15_000))])
 }
 
 /** Namakade for IMDb/TMDB titles; never fails or blocks the other sources for long. */
@@ -811,6 +872,23 @@ async function streamResponse(route, providers, services, logger, httpClient, en
                 if (data?.streams?.length) return json(data)
             } catch (error) {
                 logResourceError(logger, 'FarsiPlex stream failed', error)
+            }
+        }
+        if (String(route.id || '').startsWith(CARTOONFLIX_PREFIX) && isCartoonflixEnabled(env)) {
+            try {
+                const data = await cartoonflixGetStreams(route.id, env, createSiteRelayClient(httpClient, env))
+                return json({streams: applyDubPreference(data.streams, env)})
+            } catch (error) {
+                logResourceError(logger, 'CartoonFlix stream failed', error)
+                return json({streams: []})
+            }
+        }
+        if (String(route.id || '').startsWith(PERSIANHIVE_PREFIX) && isPersianhiveEnabled(env)) {
+            try {
+                return json(await persianhiveGetStreams(route.id, env, createSiteRelayClient(httpClient, env)))
+            } catch (error) {
+                logResourceError(logger, 'PersianHive stream failed', error)
+                return json({streams: []})
             }
         }
         if (String(route.id || '').startsWith(NAMAKADE_PREFIX) && isNamakadeEnabled(env)) {
@@ -897,6 +975,11 @@ export function createWorkerHandler(options = {}) {
                 if (!['GET', 'HEAD'].includes(request.method)) return new Response('Method Not Allowed', {status: 405})
                 return await handleNamakadeMedia(request, url.pathname, options.fetcher ?? fetch)
             }
+            // Referer-locked HLS/MP4 (PersianHive): playlists are rewritten to come back through /hp/.
+            if (url.pathname.startsWith('/hp/')) {
+                if (!['GET', 'HEAD'].includes(request.method)) return new Response('Method Not Allowed', {status: 405})
+                return await handleHlsPassthrough(request, url.pathname, env.__ORIGIN, options.fetcher ?? fetch)
+            }
             setMetaLangPref(String(env.META_LANG || env.ADDON_LANG || 'fa'))
             setUiLangPref(String(env.ADDON_LANG || 'fa'))
             if (request.method === 'OPTIONS') return withCors(new Response(null, {status: 204}))
@@ -971,6 +1054,14 @@ export function createWorkerHandler(options = {}) {
                     }
                 } catch (e) {
                     logger.warn?.('FarsiPlex manifest attach failed', {message: e?.message})
+                }
+                try {
+                    const lang = String(env.ADDON_LANG || env.CATALOG_LANG || 'fa').toLowerCase().startsWith('en') ? 'en' : 'fa'
+                    for (const c of [...cartoonflixManifestCatalogs(env, lang), ...persianhiveManifestCatalogs(env, lang)]) {
+                        if (!manifest.catalogs.some((x) => x.id === c.id)) manifest.catalogs.push(c)
+                    }
+                } catch (e) {
+                    logger.warn?.('CartoonFlix/PersianHive manifest attach failed', {message: e?.message})
                 }
                 try {
                     if (isNamakadeEnabled(env)) {
