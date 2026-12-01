@@ -3,6 +3,14 @@ main = "./cloudflare/index.js"
 compatibility_date = "2024-11-01"
 compatibility_flags = ["nodejs_compat"]
 
+[vars]
+DEV_MODE = "false"
+F2MEDIA_BASEURL = "https://www.rayanvand.top"
+LOG_LEVEL = "info"
+PROXY_ALLOWED_URLS = "metahub.space,imdb.com,strem.io,tmdb.org"
+PROXY_ENABLE = "true"
+PROXY_PATH = "proxy"
+
 # Prefer wrangler.jsonc if present. Secrets: wrangler secret put TMDB_API_KEY
 # [vars]
 # ENABLE_F2_TURKISH = "1"
