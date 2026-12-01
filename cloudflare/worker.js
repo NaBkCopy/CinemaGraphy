@@ -28,7 +28,7 @@ import {findExternalMetaSource, findExternalStreamSource, formatStreamTitle, get
 import {landingUrlsFromRequest, renderLandingPage, renderConfigurePage, renderGuidePage} from '../landing.js'
 import {createFetchHttpClient} from './http-client.js'
 import {createWorkerProxyConfig, handleProxyRequest} from './proxy.js'
-import {decodeAddonConfig, mergeEnv, PROVIDER_KEY_TO_ENV} from './config.js'
+import {decodeAddonConfig, mergeEnv, PROVIDER_KEY_TO_ENV, isConfigFlagOn} from './config.js'
 import {runSourceDiagnostics} from './diag.js'
 
 const ADDON_PREFIX = 'ip'
@@ -243,6 +243,18 @@ function rankFromTitle(title) {
     for (const [key, rank] of Object.entries(QUALITY_RANKS)) if (t.includes(key)) return rank
     return -1
 }
+const DUB_HINT = /دوبله|dubbed|persian dub/i
+
+/** Persian dub first (the addon's main purpose); DUB_ONLY=1 hides everything else. */
+export function applyDubPreference(streams, env = {}) {
+    if (!Array.isArray(streams)) return streams
+    const isDub = (s) => s?.audioType === 'dubbed' || DUB_HINT.test(`${s?.title || ''} ${s?.name || ''}`) || /\/Dubbed\//i.test(String(s?.url || ''))
+    const dubbed = streams.filter(isDub)
+    const rest = streams.filter((s) => !isDub(s))
+    const dubOnly = isConfigFlagOn(env, 'DUB_ONLY')
+    return (dubOnly ? dubbed : [...dubbed, ...rest]).map(({audioType, ...stream}) => stream)
+}
+
 function sortByQuality(streams) {
     if (!Array.isArray(streams)) return streams
     return streams.map((s) => ({...s, title: (s.title ?? '').replace(/انکودر\s*:/gi, '').replace(/encoder\s*:/gi, '').trim()})).sort((a, b) => rankFromTitle(b.title) - rankFromTitle(a.title))
@@ -633,7 +645,7 @@ async function streamsByTitle(title, type, season, episode, providers, env = {},
     const cacheKey = streamCacheKey(cleanTitle, type, season, episode)
     const cached = streamTitleCache.get(cacheKey)
     if (cached && Date.now() - cached.at < STREAM_CACHE_TTL_MS) {
-        return cached.streams
+        return applyDubPreference(cached.streams, env)
     }
     // Align with Vercel: series pages (F2Media etc.) need longer than movies
     const budget = Number(env.PROVIDER_TIMEOUT_MS) || (type === 'series' ? 20_000 : 12_000)
@@ -665,6 +677,7 @@ async function streamsByTitle(title, type, season, episode, providers, env = {},
                 key: provider.key,
                 streams: (Array.isArray(links) ? links : []).map((link) => ({
                     url: link.url,
+                    audioType: link.audioType || null,
                     title: formatStreamTitle({
                         providerKey: provider.key,
                         quality: link.quality,
@@ -686,7 +699,7 @@ async function streamsByTitle(title, type, season, episode, providers, env = {},
         const oldest = streamTitleCache.keys().next().value
         streamTitleCache.delete(oldest)
     }
-    return streams
+    return applyDubPreference(streams, env)
 }
 
 async function imdbStreamResponse(type, id, providers, services, env, httpClient, logger) {
@@ -702,7 +715,7 @@ async function imdbStreamResponse(type, id, providers, services, env, httpClient
     const streams = title ? await streamsByTitle(title, type, parsed.season, parsed.episode, providers, env, {imdbId: parsed.imdbId, year: extractYearHint(title)}) : []
     let torrent = []
     try { torrent = await torrentPromise } catch { torrent = [] }
-    return json({streams: [...streams, ...torrent]})
+    return json({streams: applyDubPreference([...streams, ...torrent], env)})
 }
 
 function parseKitsuId(value) {
@@ -717,7 +730,7 @@ async function kitsuStreamResponse(type, id, providers, env, httpClient, logger)
     if (!parsed) return json({streams: await torrentPromise})
     const title = await getKitsuTitle(parsed.kitsuId, httpClient, logger)
     const streams = title ? await streamsByTitle(title, 'series', parsed.episode ? 1 : null, parsed.episode, providers, env) : []
-    return json({streams: [...streams, ...await torrentPromise]})
+    return json({streams: applyDubPreference([...streams, ...await torrentPromise], env)})
 }
 
 function parseTmdbId(value) {
@@ -735,7 +748,7 @@ async function tmdbStreamResponse(type, id, providers, httpClient, apiKey, env, 
     const torrentId = imdbId ? (parsed.season != null && parsed.episode != null ? `${imdbId}:${parsed.season}:${parsed.episode}` : imdbId) : id
     const torrentPromise = getTorrentStreams(type, torrentId, env, httpClient, logger).catch(() => [])
     const streams = title ? await streamsByTitle(title, type, parsed.season, parsed.episode, providers, env) : []
-    return json({streams: [...streams, ...await torrentPromise]})
+    return json({streams: applyDubPreference([...streams, ...await torrentPromise], env)})
 }
 
 async function streamResponse(route, providers, services, logger, httpClient, env, request = null) {

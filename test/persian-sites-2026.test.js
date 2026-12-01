@@ -133,3 +133,22 @@ test('Cinamatic logs in with secrets when links point to the sign-in page, then 
     assert.ok(data.links.length >= 1)
     assert.ok(data.links.every((l) => !/sign-in/.test(l.url)))
 })
+
+test('SerialBlog rewrites the Cloudflare-facing mirror to the playable one', () => {
+    const sb = new Serialblog('https://serialblog2.top', silent, client({}), {})
+    assert.equal(
+        sb.preferredDownloadUrl('https://dls7.varzeshha3-uploader.top/DonyayeSerial/series2/tt0903747/Dubbed/S01/x.mkv'),
+        'https://dls7.irankala-dlhost-th.top/DonyayeSerial/series2/tt0903747/Dubbed/S01/x.mkv',
+    )
+    assert.equal(sb.preferredDownloadUrl('https://cdn.other.site/a.mkv'), 'https://cdn.other.site/a.mkv')
+    const off = new Serialblog('https://serialblog2.top', silent, client({}), {SERIALBLOG_DL_HOST: 'off'})
+    assert.match(off.preferredDownloadUrl('https://dls7.varzeshha3-uploader.top/DonyayeSerial/x.mkv'), /varzeshha3/)
+})
+
+test('applyDubPreference puts Persian dub first and DUB_ONLY hides the rest', async () => {
+    const {applyDubPreference} = await import('../cloudflare/worker.js')
+    const list = [{url: 'a', title: 'sub'}, {url: 'b', title: 'x', audioType: 'dubbed'}, {url: 'https://h/Dubbed/c.mkv', title: 'y'}]
+    assert.deepEqual(applyDubPreference(list, {}).map((s) => s.url), ['b', 'https://h/Dubbed/c.mkv', 'a'])
+    assert.deepEqual(applyDubPreference(list, {DUB_ONLY: '1'}).map((s) => s.url), ['b', 'https://h/Dubbed/c.mkv'])
+    assert.ok(applyDubPreference(list, {}).every((s) => !('audioType' in s)))
+})

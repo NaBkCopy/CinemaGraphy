@@ -12,6 +12,25 @@ export default class Serialblog extends Aslmoviez {
     constructor(baseUrl, logger = console, httpClient = axios, env = process.env) {
         super(baseUrl, logger, httpClient, env)
         this.providerID = `${this.key}${this.idSeparator}`
+        this.dlHost = String(env?.SERIALBLOG_DL_HOST || 'irankala-dlhost-th.top')
+    }
+
+    /** SerialBlog hands visitors different mirrors of the same DonyayeSerial files. The mirror it gives
+     *  Cloudflare (dlsN.varzeshha3-uploader.top) drops connections from players outside Iran, while
+     *  dlsN.irankala-dlhost-th.top serves the identical path. Rewrite to the mirror that plays.
+     *  Override with SERIALBLOG_DL_HOST (set to "off" to keep the original). */
+    preferredDownloadUrl(url) {
+        const target = String(this.dlHost || '').trim()
+        if (!target || target === 'off') return url
+        try {
+            const u = new URL(url)
+            const m = u.hostname.match(/^(dls\d+)\.(varzeshha\d*-uploader\.top|[a-z0-9-]+-dlhost[a-z0-9-]*\.top)$/i)
+            if (!m || !/^\/DonyayeSerial\//i.test(u.pathname)) return url
+            u.hostname = `${m[1]}.${target}`
+            return u.toString()
+        } catch {
+            return url
+        }
     }
 
     async search(text) {
@@ -63,7 +82,7 @@ export default class Serialblog extends Aslmoviez {
             const title = normalizeText($('h1').first().text())
             const imdbId = ($('a[href*="imdb.com/title/tt"]').first().attr('href') || '').match(/\/title\/(tt\d+)/)?.[1] ?? null
             const isSeries = type === 'series' || /^\/series\//.test(path)
-            const links = extractVideoLinks($)
+            const links = extractVideoLinks($).map((link) => ({...link, url: this.preferredDownloadUrl(link.url)}))
             this.logger.debug('SerialBlog detail completed', {path, linkCount: links.length})
             return {path, title, imdbId, isSeries, links}
         } catch (error) {
