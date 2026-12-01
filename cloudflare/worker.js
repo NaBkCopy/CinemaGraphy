@@ -267,7 +267,7 @@ function rankFromTitle(title) {
 }
 const DUB_HINT = /دوبله|dubbed|persian dub/i
 // bvxbbajdhgxd9g87jwb463wx.abrtech.top is F2Media's old mirror; it redirects to a mehracdn host that 503s abroad.
-const IRAN_ONLY_HOSTS = /(^|\.)(irankala-dlhost[a-z0-9-]*\.top|varzeshha\d*-uploader\.top|bvxbbajdhgxd9g87jwb463wx\.abrtech\.top|sjdcbjhdbscjhbsdjcbjsd\.mehracdn\.com)$/i
+const IRAN_ONLY_HOSTS = /(^|\.)(irankala-dlhost[a-z0-9-]*\.top|varzeshha\d*-uploader\.top|bvxbbajdhgxd9g87jwb463wx\.abrtech\.top|sjdcbjhdbscjhbsdjcbjsd\.mehracdn\.com|salamcinama\.ir|upera\.tv)$/i
 function hostOf(url) {
     try { return new URL(String(url || '')).hostname } catch { return '' }
 }
@@ -864,6 +864,14 @@ function namakadeTitleStreams(title, type, season, episode, env, httpClient) {
     return Promise.race([work, new Promise((resolve) => setTimeout(() => resolve([]), 12_000))])
 }
 
+/** Edge cache key: per stream id, per user config (/c/<cfg>/) and per viewer country (Iran-only hosts are filtered by country). */
+function edgeStreamCacheKey(request, route, env) {
+    const u = new URL(request.url)
+    const cfg = (u.pathname.match(/^\/c\/([^/]+)\//) || [])[1] || '-'
+    const country = String(env?.__VIEWER_COUNTRY || '-').toUpperCase()
+    return new Request(`${u.origin}/__stream_cache/${country}/${cfg}/${route.type}/${encodeURIComponent(route.id)}`)
+}
+
 async function streamResponse(route, providers, services, logger, httpClient, env, request = null) {
     try {
         if (String(route.id || '').startsWith(FARSIPLEX_PREFIX) && isFarsiplexEnabled(env)) {
@@ -905,7 +913,7 @@ async function streamResponse(route, providers, services, logger, httpClient, en
         // Edge Cache API — second request for same episode is near-instant (like warm Vercel)
         try {
             if (request && typeof caches !== 'undefined' && caches.default) {
-                const ck = new Request(new URL(request.url).origin + `/__stream_cache/${route.type}/${encodeURIComponent(route.id)}`)
+                const ck = edgeStreamCacheKey(request, route, env)
                 const hit = await caches.default.match(ck)
                 if (hit) return hit
             }
@@ -957,6 +965,45 @@ function matchRoute(pathname) {
     return null
 }
 
+/** Forward a lookup to the Vercel backend (edge-cached for streams); null means handle it here instead. */
+async function forwardToBackend(request, env) {
+    const original = new URL(request.url)
+    const path = original.pathname + original.search
+    const country = String(env.__VIEWER_COUNTRY || '-').toUpperCase()
+    const cacheable = /\/stream\//.test(original.pathname) && typeof caches !== 'undefined' && caches.default
+    const ck = new Request(`${original.origin}/__fwd_cache/${country}${original.pathname}`)
+    if (cacheable) {
+        try {
+            const hit = await caches.default.match(ck)
+            if (hit) return hit
+        } catch { /* ignore */ }
+    }
+    let res
+    try {
+        const target = `${String(env.ADDON_BACKEND_URL).replace(/\/+$/, '')}?path=${encodeURIComponent(path)}`
+        res = await fetch(target, {
+            headers: {'x-cg-origin': env.__ORIGIN, 'x-cg-country': String(env.__VIEWER_COUNTRY || ''), 'x-cg-key': String(env.BACKEND_KEY || ''), 'user-agent': request.headers.get('user-agent') || ''},
+            signal: AbortSignal.timeout(25_000),
+        })
+    } catch {
+        return null
+    }
+    if (!res.ok) return null
+    const body = await res.text()
+    const headers = new Headers({'content-type': res.headers.get('content-type') || 'application/json; charset=utf-8', 'access-control-allow-origin': '*', 'access-control-allow-headers': '*'})
+    const cacheControl = res.headers.get('cache-control')
+    if (cacheControl) headers.set('cache-control', cacheControl)
+    if (cacheable) {
+        let hasStreams = false
+        try { hasStreams = (JSON.parse(body)?.streams || []).length > 0 } catch { /* ignore */ }
+        if (hasStreams) {
+            headers.set('cache-control', 'public, max-age=90, s-maxage=90')
+            try { await caches.default.put(ck, new Response(body, {status: 200, headers})) } catch { /* ignore */ }
+        }
+    }
+    return new Response(request.method === 'HEAD' ? null : body, {status: 200, headers})
+}
+
 export function createWorkerHandler(options = {}) {
     return async function workerFetch(request, env = {}) {
         const logger = options.logger ?? createWorkerLogger(env)
@@ -969,7 +1016,12 @@ export function createWorkerHandler(options = {}) {
                 url = new URL(rest + url.search, url.origin)
                 if (addonConfig) env = mergeEnv(env, addonConfig)
             }
-            env = {...env, __VIEWER_COUNTRY: request.cf?.country || request.headers.get('cf-ipcountry') || '', __ORIGIN: new URL(request.url).origin}
+            // On the Vercel backend the adapter passes the Worker's origin and the viewer's country in env.
+            env = {
+                ...env,
+                __VIEWER_COUNTRY: env.__FORWARD_COUNTRY ?? (request.cf?.country || request.headers.get('cf-ipcountry') || ''),
+                __ORIGIN: env.__FORWARD_ORIGIN || new URL(request.url).origin,
+            }
             // Namakade video passthrough: must keep Range/206 headers, so it skips withCors/json handling.
             if (url.pathname.startsWith('/nk/')) {
                 if (!['GET', 'HEAD'].includes(request.method)) return new Response('Method Not Allowed', {status: 405})
@@ -979,6 +1031,11 @@ export function createWorkerHandler(options = {}) {
             if (url.pathname.startsWith('/hp/')) {
                 if (!['GET', 'HEAD'].includes(request.method)) return new Response('Method Not Allowed', {status: 405})
                 return await handleHlsPassthrough(request, url.pathname, env.__ORIGIN, options.fetcher ?? fetch)
+            }
+            // Heavy lookups run on the Vercel backend: the Workers free plan allows 10 ms CPU per request.
+            if (env.ADDON_BACKEND_URL && !env.__BACKEND && ['GET', 'HEAD'].includes(request.method) && /^\/(?:catalog|meta|stream|subtitles)\//.test(url.pathname)) {
+                const forwarded = await forwardToBackend(request, env)
+                if (forwarded) return forwarded
             }
             setMetaLangPref(String(env.META_LANG || env.ADDON_LANG || 'fa'))
             setUiLangPref(String(env.ADDON_LANG || 'fa'))
@@ -1170,7 +1227,7 @@ export function createWorkerHandler(options = {}) {
                                     ok = Array.isArray(parsed?.streams) && parsed.streams.length > 0
                                 } catch { ok = false }
                                 if (ok) {
-                                    const ck = new Request(new URL(request.url).origin + `/__stream_cache/${route.type}/${encodeURIComponent(route.id)}`)
+                                    const ck = edgeStreamCacheKey(request, route, env)
                                     const headers = new Headers(response.headers)
                                     headers.set('content-type', 'application/json; charset=utf-8')
                                     headers.set('cache-control', 'public, max-age=90, s-maxage=90')
