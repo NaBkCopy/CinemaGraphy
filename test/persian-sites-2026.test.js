@@ -101,3 +101,35 @@ test('parseVideoFileName reads episode, quality and dub flag', () => {
     const info = parseVideoFileName('https://x/Dubbed/S02/Show.S02E05.720p.WEB-DL.Dubbed.mkv')
     assert.deepEqual([info.season, info.episode, info.quality, info.audioType], [2, 5, '720p', 'dubbed'])
 })
+
+test('Cinamatic logs in with secrets when links point to the sign-in page, then re-reads', async () => {
+    const {default: Cinamatic} = await import('../sources/cinamatic.js')
+    const page = (href) => `<h1>Avatar</h1><div class="downloadWrapper"><div class="downloadBox"><div class="boxHead"><p>دوبله فارسی</p></div>
+<div class="boxRows"><div class="row"><div class="infos"><span class="name">1080p</span><span class="size">2 GB</span></div><a class="download" href="${href}">دانلود</a></div></div></div></div>`
+    const calls = []
+    const http = {
+        async get(url, config = {}) {
+            calls.push(['GET', url, config.headers?.Cookie || ''])
+            if (url.endsWith('/sign-in/')) {
+                return {status: 200, data: '<form method="post"><input name="username"><input type="password" name="password"><input type="hidden" name="_nonce" value="abc"></form>', headers: {'set-cookie': ['PHPSESSID=s1; path=/']}}
+            }
+            const logged = /wordpress_logged_in/.test(config.headers?.Cookie || '')
+            return {status: 200, data: page(logged ? 'https://dl.cinamatic.top/Avatar.2009.1080p.Dubbed.mkv' : 'https://cinamatic.top/panel/sign-in/'), headers: {}}
+        },
+        async post(url, body, config = {}) {
+            calls.push(['POST', url, body])
+            const p = new URLSearchParams(body)
+            assert.equal(p.get('username'), 'u1')
+            assert.equal(p.get('password'), 'p1')
+            assert.equal(p.get('_nonce'), 'abc')
+            assert.match(config.headers.Cookie, /PHPSESSID=s1/)
+            return {status: 302, data: '', headers: {'set-cookie': ['wordpress_logged_in_x=tok; path=/']}}
+        },
+    }
+    const c = new Cinamatic('https://cinamatic.top', silent, http, {CINAMATIC_USERNAME: 'u1', CINAMATIC_PASSWORD: 'p1'})
+    const data = await c.getMovieData('movie', Buffer.from('/avatar/').toString('base64url'))
+    assert.ok(data, 'movie data')
+    assert.ok(calls.some((x) => x[0] === 'POST'), 'logged in')
+    assert.ok(data.links.length >= 1)
+    assert.ok(data.links.every((l) => !/sign-in/.test(l.url)))
+})
