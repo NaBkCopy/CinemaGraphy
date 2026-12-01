@@ -29,6 +29,7 @@ import {landingUrlsFromRequest, renderLandingPage, renderConfigurePage, renderGu
 import {createFetchHttpClient} from './http-client.js'
 import {createWorkerProxyConfig, handleProxyRequest} from './proxy.js'
 import {decodeAddonConfig, mergeEnv} from './config.js'
+import {runSourceDiagnostics} from './diag.js'
 
 const ADDON_PREFIX = 'ip'
 const ADDON_VERSION = '3.2.20'
@@ -916,6 +917,8 @@ export function createWorkerHandler(options = {}) {
                 const rest = url.pathname.slice('/api/tmdb-image/'.length)
                 const slash = rest.indexOf('/')
                 response = await handleTmdbImageProxy(request, slash >= 0 ? rest.slice(0, slash) : rest, slash >= 0 ? rest.slice(slash + 1) : '', options.fetcher ?? fetch)
+            } else if (url.pathname === '/diag/sources') {
+                response = json(await runSourceDiagnostics(env, options.fetcher ?? fetch))
             } else if (url.pathname === '/health') {
                 response = new Response('ok', {headers: {'content-type': 'text/plain; charset=utf-8'}})
             } else if (url.pathname === `/${createWorkerProxyConfig(env).path}`) {

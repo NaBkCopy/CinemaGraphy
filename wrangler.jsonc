@@ -7,7 +7,12 @@
   "workers_dev": true,
   "vars": {
     "DEV_MODE": "false",
-    "F2MEDIA_BASEURL": "https://www.rayanvand.top",
+    "F2MEDIA_BASEURL": "https://www.film2med.top",
+    "CINAMATIC_BASEURL": "https://cinamatic.top",
+    "ASLMOVIEZ_BASEURL": "https://aslmoviez.com",
+    "SERIALBLOG_BASEURL": "https://serialblog2.top",
+    "ANIMEX_BASEURL": "https://animex.my",
+    "FARSIPLEX_BASEURL": "https://farsiplex.com",
     "LOG_LEVEL": "info",
     "PROXY_ALLOWED_URLS": "metahub.space,imdb.com,strem.io,tmdb.org",
     "PROXY_ENABLE": "true",
