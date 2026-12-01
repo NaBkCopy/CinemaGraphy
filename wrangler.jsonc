@@ -6,10 +6,11 @@
   "compatibility_flags": ["nodejs_compat"],
   "workers_dev": true,
   "vars": {
-    "LOG_LEVEL": "info",
     "DEV_MODE": "false",
+    "F2MEDIA_BASEURL": "https://www.rayanvand.top",
+    "LOG_LEVEL": "info",
+    "PROXY_ALLOWED_URLS": "metahub.space,imdb.com,strem.io,tmdb.org",
     "PROXY_ENABLE": "true",
-    "PROXY_PATH": "proxy",
-    "PROXY_ALLOWED_URLS": "metahub.space,imdb.com,strem.io,tmdb.org"
+    "PROXY_PATH": "proxy"
   }
 }
