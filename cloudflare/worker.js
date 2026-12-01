@@ -40,6 +40,7 @@ import {decodeAddonConfig, mergeEnv, PROVIDER_KEY_TO_ENV, isConfigFlagOn} from '
 import {runSourceDiagnostics} from './diag.js'
 import {createF2RelayClient} from './f2-relay.js'
 import {namakadeStreamsForTitle} from './namakade-match.js'
+import {routeNamakadeStreams, handleNamakadeMedia} from './namakade-media.js'
 
 const ADDON_PREFIX = 'ip'
 const ADDON_VERSION = '3.2.20'
@@ -796,7 +797,9 @@ async function tmdbStreamResponse(type, id, providers, httpClient, apiKey, env, 
 /** Namakade for IMDb/TMDB titles; never fails or blocks the other sources for long. */
 function namakadeTitleStreams(title, type, season, episode, env, httpClient) {
     if (!title) return Promise.resolve([])
-    const work = namakadeStreamsForTitle(title, type, season, episode, env, httpClient).catch(() => [])
+    const work = namakadeStreamsForTitle(title, type, season, episode, env, httpClient)
+        .then((streams) => routeNamakadeStreams(streams, env.__ORIGIN))
+        .catch(() => [])
     return Promise.race([work, new Promise((resolve) => setTimeout(() => resolve([]), 12_000))])
 }
 
@@ -812,7 +815,8 @@ async function streamResponse(route, providers, services, logger, httpClient, en
         }
         if (String(route.id || '').startsWith(NAMAKADE_PREFIX) && isNamakadeEnabled(env)) {
             try {
-                return json(await namakadeGetStreams(route.id, env, httpClient) || {streams: []})
+                const data = await namakadeGetStreams(route.id, env, httpClient) || {streams: []}
+                return json({...data, streams: routeNamakadeStreams(data.streams, env.__ORIGIN)})
             } catch (error) {
                 logResourceError(logger, 'Namakade stream failed', error)
                 return json({streams: []})
@@ -887,7 +891,12 @@ export function createWorkerHandler(options = {}) {
                 url = new URL(rest + url.search, url.origin)
                 if (addonConfig) env = mergeEnv(env, addonConfig)
             }
-            env = {...env, __VIEWER_COUNTRY: request.cf?.country || request.headers.get('cf-ipcountry') || ''}
+            env = {...env, __VIEWER_COUNTRY: request.cf?.country || request.headers.get('cf-ipcountry') || '', __ORIGIN: new URL(request.url).origin}
+            // Namakade video passthrough: must keep Range/206 headers, so it skips withCors/json handling.
+            if (url.pathname.startsWith('/nk/')) {
+                if (!['GET', 'HEAD'].includes(request.method)) return new Response('Method Not Allowed', {status: 405})
+                return await handleNamakadeMedia(request, url.pathname, options.fetcher ?? fetch)
+            }
             setMetaLangPref(String(env.META_LANG || env.ADDON_LANG || 'fa'))
             setUiLangPref(String(env.ADDON_LANG || 'fa'))
             if (request.method === 'OPTIONS') return withCors(new Response(null, {status: 204}))
