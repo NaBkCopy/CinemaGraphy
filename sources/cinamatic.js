@@ -1,4 +1,5 @@
 import axios from 'axios'
+import {load} from 'cheerio'
 import HtmlSource, {decodePagePath, normalizeText} from './html-source.js'
 import {logAxiosError, searchAndGetTMDB} from '../utils.js'
 
@@ -141,6 +142,40 @@ function parseCinamaticSeriesLinks($) {
     return links
 }
 
+/** Per-isolate login cookie so a warm Worker does not log in on every request. */
+const cinamaticSession = {cookie: '', at: 0, pending: null}
+
+function isSignInUrl(url) {
+    try {
+        return /\/(panel\/)?sign-?in(\/|$)|wp-login\.php/i.test(new URL(String(url || '')).pathname)
+    } catch {
+        return false
+    }
+}
+
+function collectSetCookies(response) {
+    const raw = response?.headers?.['set-cookie'] ?? response?.headers?.get?.('set-cookie')
+    if (!raw) return []
+    return Array.isArray(raw) ? raw : [raw]
+}
+
+function mergeCookies(existing, setCookies) {
+    const jar = new Map()
+    for (const part of String(existing || '').split(';')) {
+        const i = part.indexOf('=')
+        if (i > 0) jar.set(part.slice(0, i).trim(), part.slice(i + 1).trim())
+    }
+    for (const header of setCookies) {
+        const first = String(header).split(';')[0]
+        const i = first.indexOf('=')
+        if (i > 0) {
+            const value = first.slice(i + 1).trim()
+            if (value && value !== 'deleted') jar.set(first.slice(0, i).trim(), value)
+        }
+    }
+    return [...jar.entries()].map(([k, v]) => `${k}=${v}`).join('; ')
+}
+
 export default class Cinamatic extends HtmlSource {
     key = 'cinamatic'
 
@@ -148,14 +183,84 @@ export default class Cinamatic extends HtmlSource {
         super(baseUrl, logger, httpClient)
         this.providerID = `${this.key}${this.idSeparator}`
         this.tmdbApiKey = env.TMDB_API_KEY
+        // Download links are only shown to signed-in members. Set these as Worker secrets, never in the /c/ config URL.
+        this.username = String(env?.CINAMATIC_EMAIL || env?.CINAMATIC_USERNAME || '').trim()
+        this.password = String(env?.CINAMATIC_PASSWORD || '')
+        this.cookie = String(env?.CINAMATIC_COOKIE || '').trim() || cinamaticSession.cookie
+    }
+
+    requestConfig() {
+        const config = super.requestConfig()
+        if (this.cookie) config.headers = {...config.headers, Cookie: this.cookie}
+        return config
+    }
+
+    hasCredentials() {
+        return Boolean(this.username && this.password)
     }
 
     async isLogin() {
-        return true
+        return /wordpress_logged_in/i.test(this.cookie)
     }
 
+    /** WordPress form login (cinamatic.top/sign-in/: username + password, no captcha as of Dec 2026). */
     async login() {
-        return true
+        if (!this.baseUrl || !this.hasCredentials()) return false
+        if (cinamaticSession.pending) return cinamaticSession.pending
+        cinamaticSession.pending = (async () => {
+            try {
+                const base = String(this.baseUrl).replace(/\/+$/, '')
+                const page = await this.httpClient.get(`${base}/sign-in/`, {
+                    ...super.requestConfig(),
+                    validateStatus: (s) => s >= 200 && s < 400,
+                })
+                let cookie = mergeCookies('', collectSetCookies(page))
+                const fields = {}
+                const html = typeof page.data === 'string' ? page.data : ''
+                if (html) {
+                    const $ = load(html)
+                    const form = $('form').filter((_, f) => $(f).find('input[type=password]').length > 0).first()
+                    form.find('input[name]').each((_, input) => {
+                        const name = $(input).attr('name')
+                        const type = String($(input).attr('type') || '').toLowerCase()
+                        if (type === 'checkbox') return
+                        fields[name] = $(input).attr('value') ?? ''
+                    })
+                    if (form.find('input[name=rememberme]').length) fields.rememberme = 'forever'
+                }
+                const userField = Object.keys(fields).find((k) => /user|login|email|mobile/i.test(k)) || 'username'
+                const passField = Object.keys(fields).find((k) => /pass|pwd/i.test(k)) || 'password'
+                fields[userField] = this.username
+                fields[passField] = this.password
+                const res = await this.httpClient.post(`${base}/sign-in/`, new URLSearchParams(fields).toString(), {
+                    headers: {
+                        ...super.requestConfig().headers,
+                        'Content-Type': 'application/x-www-form-urlencoded',
+                        Referer: `${base}/sign-in/`,
+                        Origin: base,
+                        ...(cookie ? {Cookie: cookie} : {}),
+                    },
+                    maxRedirects: 0,
+                    validateStatus: (s) => s >= 200 && s < 400,
+                })
+                cookie = mergeCookies(cookie, collectSetCookies(res))
+                const ok = /wordpress_logged_in/i.test(cookie)
+                if (ok) {
+                    cinamaticSession.cookie = cookie
+                    cinamaticSession.at = Date.now()
+                    this.cookie = cookie
+                } else {
+                    this.logger.warn?.('Cinamatic login failed', {status: res.status})
+                }
+                return ok
+            } catch (error) {
+                logAxiosError(error, this.logger, 'Cinamatic login failed')
+                return false
+            } finally {
+                cinamaticSession.pending = null
+            }
+        })()
+        return cinamaticSession.pending
     }
 
     async search(text) {
@@ -213,7 +318,7 @@ export default class Cinamatic extends HtmlSource {
         }
     }
 
-    async getMovieData(type, id) {
+    async getMovieData(type, id, retried = false) {
         const path = decodePagePath(id)
         if (!this.baseUrl || !path) {
             return null
@@ -237,7 +342,13 @@ export default class Cinamatic extends HtmlSource {
                 }
             })
 
-            const links = isSeries ? parseCinamaticSeriesLinks($) : parseCinamaticMovieLinks($)
+            let links = isSeries ? parseCinamaticSeriesLinks($) : parseCinamaticMovieLinks($)
+            // Logged-out pages swap every download link for the sign-in page; log in once and re-read.
+            if (links.length && links.every((l) => isSignInUrl(l.url)) && this.hasCredentials() && !retried) {
+                if (this.cookie === cinamaticSession.cookie) cinamaticSession.cookie = ''
+                this.cookie = ''
+                if (await this.login()) return this.getMovieData(type, id, true)
+            }
             const audioTypes = [...new Set(links.map((item) => item.audioType).filter(Boolean))]
 
             const result = {path, title, imdbId, isSeries, links, audioTypes}

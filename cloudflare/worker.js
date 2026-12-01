@@ -28,7 +28,9 @@ import {findExternalMetaSource, findExternalStreamSource, formatStreamTitle, get
 import {landingUrlsFromRequest, renderLandingPage, renderConfigurePage, renderGuidePage} from '../landing.js'
 import {createFetchHttpClient} from './http-client.js'
 import {createWorkerProxyConfig, handleProxyRequest} from './proxy.js'
-import {decodeAddonConfig, mergeEnv} from './config.js'
+import {decodeAddonConfig, mergeEnv, PROVIDER_KEY_TO_ENV, isConfigFlagOn} from './config.js'
+import {runSourceDiagnostics} from './diag.js'
+import {createF2RelayClient} from './f2-relay.js'
 
 const ADDON_PREFIX = 'ip'
 const ADDON_VERSION = '3.2.20'
@@ -64,14 +66,17 @@ export function createWorkerLogger(env = {}) {
 
 export function createWorkerManifest(env = {}) {
     const developmentSuffix = env.DEV_MODE === 'true' ? ' - DEV' : ''
+    const rawSuffix = String(env.ADDON_NAME_SUFFIX || '').trim()
+    const nameSuffix = rawSuffix ? ` · ${rawSuffix.replace(/^[·\s-]+/, '')}` : ''
     return {
         id: 'com.cinemagraphy.stremio',
         version: ADDON_VERSION,
         contactEmail: 'thenerdcow@gmail.com',
         description: 'سینماگرافی — دانلود و تماشای فیلم و سریال از منابع ایرانی و بین‌المللی.',
         logo: 'https://raw.githubusercontent.com/TheNerdCow/CinemaGraphy/refs/heads/master/logo.png',
-        name: `سینماگرافی${developmentSuffix}`,
-        catalogs: CATALOGS.flatMap((cfg) => {
+        name: `${String(env.ADDON_LANG || 'fa').toLowerCase().startsWith('en') ? 'CinemaGraphy' : 'سینماگرافی'}${nameSuffix}${developmentSuffix}`,
+        // Only list catalogs for providers that have a site address; others would always come back empty
+        catalogs: CATALOGS.filter((cfg) => String(env[PROVIDER_KEY_TO_ENV[cfg.key]] || '').trim() || cfg.key === 'animex').flatMap((cfg) => {
             const types = cfg.catalogType === 'tv' ? ['tv'] : ['movie', 'series']
             return types.map((type) => ({
                 name: `${cfg.name}${developmentSuffix}`,
@@ -101,7 +106,7 @@ export function createWorkerManifest(env = {}) {
 
 export function createWorkerProviders({env = {}, logger = console, httpClient} = {}) {
     return [
-        new F2Media(env.F2MEDIA_BASEURL, logger, httpClient, env),
+        new F2Media(env.F2MEDIA_BASEURL, logger, createF2RelayClient(httpClient, env), env),
         new Peepboxtv(env.PEEPBOXTV_BASEURL, logger, httpClient, env),
         new Cinamatic(env.CINAMATIC_BASEURL, logger, httpClient, env),
         new Aslmoviez(env.ASLMOVIEZ_BASEURL, logger, httpClient, env),
@@ -192,6 +197,20 @@ async function handleTmdbImageProxy(request, size, filePath, fetcher = fetch) {
     }
 }
 
+/** Some sites (e.g. Cinamatic) now hide download links behind a login; those "streams" just open a sign-in page. */
+export function isLoginWallUrl(value) {
+    try {
+        const u = new URL(String(value || ''))
+        return /\/(panel\/)?(sign-?in|login|register|my-account)(\/|$)|wp-login\.php/i.test(u.pathname)
+    } catch {
+        return false
+    }
+}
+
+export function dropLoginWallStreams(streams) {
+    return Array.isArray(streams) ? streams.filter((s) => !s?.url || !isLoginWallUrl(s.url)) : streams
+}
+
 function json(value, status = 200) {
     return new Response(JSON.stringify(value), {status, headers: {'content-type': 'application/json; charset=utf-8'}})
 }
@@ -225,6 +244,30 @@ function rankFromTitle(title) {
     for (const [key, rank] of Object.entries(QUALITY_RANKS)) if (t.includes(key)) return rank
     return -1
 }
+const DUB_HINT = /دوبله|dubbed|persian dub/i
+// bvxbbajdhgxd9g87jwb463wx.abrtech.top is F2Media's old mirror; it redirects to a mehracdn host that 503s abroad.
+const IRAN_ONLY_HOSTS = /(^|\.)(irankala-dlhost[a-z0-9-]*\.top|varzeshha\d*-uploader\.top|bvxbbajdhgxd9g87jwb463wx\.abrtech\.top|sjdcbjhdbscjhbsdjcbjsd\.mehracdn\.com)$/i
+function hostOf(url) {
+    try { return new URL(String(url || '')).hostname } catch { return '' }
+}
+
+/** Persian dub first (the addon's main purpose); DUB_ONLY=1 hides everything else. */
+export function applyDubPreference(streams, env = {}) {
+    if (!Array.isArray(streams)) return streams
+    const isDub = (s) => s?.audioType === 'dubbed' || DUB_HINT.test(`${s?.title || ''} ${s?.name || ''}`) || /\/Dubbed\//i.test(String(s?.url || ''))
+    const dubbed = streams.filter(isDub)
+    const rest = streams.filter((s) => !isDub(s))
+    const dubOnly = isConfigFlagOn(env, 'DUB_ONLY')
+    const list = (dubOnly ? dubbed : [...dubbed, ...rest]).map(({audioType, ...stream}) => stream)
+    // Some download mirrors answer only Iranian IPs (503 "use an Iranian IP" elsewhere). Stremio/Nuvio
+    // ask for streams from the viewer's own device, so the request country tells us if they would play.
+    const country = String(env.__VIEWER_COUNTRY || '').toUpperCase()
+    if (country && country !== 'IR' && !isConfigFlagOn(env, 'SHOW_IRAN_ONLY')) {
+        return list.filter((stream) => !IRAN_ONLY_HOSTS.test(hostOf(stream?.url)))
+    }
+    return list
+}
+
 function sortByQuality(streams) {
     if (!Array.isArray(streams)) return streams
     return streams.map((s) => ({...s, title: (s.title ?? '').replace(/انکودر\s*:/gi, '').replace(/encoder\s*:/gi, '').trim()})).sort((a, b) => rankFromTitle(b.title) - rankFromTitle(a.title))
@@ -615,7 +658,7 @@ async function streamsByTitle(title, type, season, episode, providers, env = {},
     const cacheKey = streamCacheKey(cleanTitle, type, season, episode)
     const cached = streamTitleCache.get(cacheKey)
     if (cached && Date.now() - cached.at < STREAM_CACHE_TTL_MS) {
-        return cached.streams
+        return applyDubPreference(cached.streams, env)
     }
     // Align with Vercel: series pages (F2Media etc.) need longer than movies
     const budget = Number(env.PROVIDER_TIMEOUT_MS) || (type === 'series' ? 20_000 : 12_000)
@@ -642,11 +685,12 @@ async function streamsByTitle(title, type, season, episode, providers, env = {},
             const movieData = await provider.getMovieData(match.type || type, match.id)
             if (!movieData) return {key: provider.key, streams: []}
             const videoId = season && episode ? `${match.id}:${season}:${episode}` : null
-            const links = provider.getLinks(match.type || type, videoId, movieData)
+            const links = dropLoginWallStreams(provider.getLinks(match.type || type, videoId, movieData))
             return {
                 key: provider.key,
                 streams: (Array.isArray(links) ? links : []).map((link) => ({
                     url: link.url,
+                    audioType: link.audioType || null,
                     title: formatStreamTitle({
                         providerKey: provider.key,
                         quality: link.quality,
@@ -668,7 +712,7 @@ async function streamsByTitle(title, type, season, episode, providers, env = {},
         const oldest = streamTitleCache.keys().next().value
         streamTitleCache.delete(oldest)
     }
-    return streams
+    return applyDubPreference(streams, env)
 }
 
 async function imdbStreamResponse(type, id, providers, services, env, httpClient, logger) {
@@ -684,7 +728,7 @@ async function imdbStreamResponse(type, id, providers, services, env, httpClient
     const streams = title ? await streamsByTitle(title, type, parsed.season, parsed.episode, providers, env, {imdbId: parsed.imdbId, year: extractYearHint(title)}) : []
     let torrent = []
     try { torrent = await torrentPromise } catch { torrent = [] }
-    return json({streams: [...streams, ...torrent]})
+    return json({streams: applyDubPreference([...streams, ...torrent], env)})
 }
 
 function parseKitsuId(value) {
@@ -699,7 +743,7 @@ async function kitsuStreamResponse(type, id, providers, env, httpClient, logger)
     if (!parsed) return json({streams: await torrentPromise})
     const title = await getKitsuTitle(parsed.kitsuId, httpClient, logger)
     const streams = title ? await streamsByTitle(title, 'series', parsed.episode ? 1 : null, parsed.episode, providers, env) : []
-    return json({streams: [...streams, ...await torrentPromise]})
+    return json({streams: applyDubPreference([...streams, ...await torrentPromise], env)})
 }
 
 function parseTmdbId(value) {
@@ -717,7 +761,7 @@ async function tmdbStreamResponse(type, id, providers, httpClient, apiKey, env, 
     const torrentId = imdbId ? (parsed.season != null && parsed.episode != null ? `${imdbId}:${parsed.season}:${parsed.episode}` : imdbId) : id
     const torrentPromise = getTorrentStreams(type, torrentId, env, httpClient, logger).catch(() => [])
     const streams = title ? await streamsByTitle(title, type, parsed.season, parsed.episode, providers, env) : []
-    return json({streams: [...streams, ...await torrentPromise]})
+    return json({streams: applyDubPreference([...streams, ...await torrentPromise], env)})
 }
 
 async function streamResponse(route, providers, services, logger, httpClient, env, request = null) {
@@ -743,7 +787,7 @@ async function streamResponse(route, providers, services, logger, httpClient, en
         const parsedId = parseWorkerAddonId(route.id, providers)
         if (parsedId) {
             const movieData = await parsedId.provider.getMovieData(route.type, parsedId.providerItemId)
-            let streams = movieData ? parsedId.provider.getLinks(route.type, parsedId.videoId, movieData) : []
+            let streams = dropLoginWallStreams(movieData ? parsedId.provider.getLinks(route.type, parsedId.videoId, movieData) : [])
             if (Array.isArray(streams)) {
                 streams = streams.map((link) => ({...link, title: formatStreamTitle({providerKey: parsedId.provider.key, quality: link.quality, size: link.size, audioType: link.audioType, extraText: link.title, url: link.url})}))
             }
@@ -799,6 +843,7 @@ export function createWorkerHandler(options = {}) {
                 url = new URL(rest + url.search, url.origin)
                 if (addonConfig) env = mergeEnv(env, addonConfig)
             }
+            env = {...env, __VIEWER_COUNTRY: request.cf?.country || request.headers.get('cf-ipcountry') || ''}
             setMetaLangPref(String(env.META_LANG || env.ADDON_LANG || 'fa'))
             setUiLangPref(String(env.ADDON_LANG || 'fa'))
             if (request.method === 'OPTIONS') return withCors(new Response(null, {status: 204}))
@@ -916,6 +961,32 @@ export function createWorkerHandler(options = {}) {
                 const rest = url.pathname.slice('/api/tmdb-image/'.length)
                 const slash = rest.indexOf('/')
                 response = await handleTmdbImageProxy(request, slash >= 0 ? rest.slice(0, slash) : rest, slash >= 0 ? rest.slice(slash + 1) : '', options.fetcher ?? fetch)
+            } else if (url.pathname === '/diag/sources') {
+                response = json(await runSourceDiagnostics(env, options.fetcher ?? fetch))
+            } else if (url.pathname === '/diag/search') {
+                // Runs the real scrapers: search -> first result's page -> link count, per provider
+                const httpClient = options.httpClient ?? createFetchHttpClient(options.fetcher ?? fetch)
+                const providers = (options.providers ?? createWorkerProviders({env, logger, httpClient})).filter((p) => p.baseUrl)
+                const q = String(url.searchParams.get('q') || 'avatar').slice(0, 80)
+                const results = await Promise.all(providers.map(async (provider) => {
+                    const t0 = Date.now()
+                    try {
+                        const hits = await provider.search(q)
+                        const first = Array.isArray(hits) ? hits[0] : null
+                        let links = null
+                        let loginWall = 0
+                        if (first) {
+                            const data = await provider.getMovieData(first.type || 'movie', first.id)
+                            const all = data ? provider.getLinks(first.type || 'movie', null, data) : []
+                            links = Array.isArray(all) ? all.length : 0
+                            loginWall = Array.isArray(all) ? all.filter((l) => isLoginWallUrl(l?.url)).length : 0
+                        }
+                        return {key: provider.key, ms: Date.now() - t0, hits: Array.isArray(hits) ? hits.length : 0, first: first ? {name: first.name, type: first.type} : null, links, loginWall}
+                    } catch (error) {
+                        return {key: provider.key, ms: Date.now() - t0, error: String(error?.message || error)}
+                    }
+                }))
+                response = json({q, results})
             } else if (url.pathname === '/health') {
                 response = new Response('ok', {headers: {'content-type': 'text/plain; charset=utf-8'}})
             } else if (url.pathname === `/${createWorkerProxyConfig(env).path}`) {

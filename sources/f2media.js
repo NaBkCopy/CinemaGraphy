@@ -4,7 +4,8 @@ import HtmlSource, {decodePagePath, isHttpUrl, normalizeText} from './html-sourc
 import {logAxiosError, searchAndGetTMDB} from '../utils.js'
 
 /** Preferred live domain — myf2m.info series pages often truncate/timeout from Vercel. */
-export const DEFAULT_F2MEDIA_BASEURL = 'https://www.rayanvand.top'
+// rayanvand.top now redirects every page to a login wall (Dec 2026)
+export const DEFAULT_F2MEDIA_BASEURL = 'https://www.film2med.top'
 /** Hosts that serve the same Film2Media content (www optional). */
 const F2MEDIA_HOSTS = [
     'film2med.top',
@@ -13,11 +14,12 @@ const F2MEDIA_HOSTS = [
     'film2media.pw',
     'f2m.site',
     'rayanvand.top',
+    'f2my.top',
 ]
 function normHost(host) {
     return String(host || '').replace(/^www\./i, '').toLowerCase()
 }
-function isF2MediaHost(host) {
+export function isF2MediaHost(host) {
     const h = normHost(host)
     return F2MEDIA_HOSTS.some((d) => h === d || h.endsWith('.' + d))
 }

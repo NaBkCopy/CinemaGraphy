@@ -49,7 +49,7 @@ test('Cinamatic search parses WordPress posts with IMDb IDs from images', async 
     const httpClient = {
         async get(url, config) {
             assert.equal(config.params.s, 'Inception')
-            assert.match(config.headers['User-Agent'], /StremioIRProviders/)
+            assert.match(config.headers['User-Agent'], /Chrome\/\d+/)
             return httpOk(CINAMATIC_SEARCH_HTML)
         },
     }

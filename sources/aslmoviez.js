@@ -1,6 +1,7 @@
 import axios from 'axios'
 import HtmlSource, {decodePagePath, normalizeText} from './html-source.js'
 import {logAxiosError, searchAndGetTMDB} from '../utils.js'
+import {extractVideoLinks} from './video-links.js'
 
 const PERSIAN_SEASONS = new Map([
     ['اول', 1],
@@ -172,6 +173,33 @@ export default class Aslmoviez extends HtmlSource {
             }
 
             const results = []
+            // Current theme (2026): <article class="film_cat" data-link data-title data-year>; link slug starts with the IMDb id
+            $('article.film_cat[data-link], article[data-link][data-title]').each((_, card) => {
+                const $card = $(card)
+                const href = $card.attr('data-link')
+                const path = this.pagePath(href)
+                const id = this.pageId(path)
+                const title = normalizeText($card.attr('data-title'))
+                if (!id || !title) return
+                const label = normalizeText($card.find('a[aria-label]').first().attr('aria-label'))
+                const imdbId = String(href || '').match(/\/(tt\d{5,})/)?.[1] ?? null
+                const year = normalizeText($card.attr('data-year'))
+                const tokens = query.toLowerCase().split(/\s+/).filter((t) => t.length > 1)
+                const lower = title.toLowerCase()
+                if (tokens.length && !tokens.every((t) => lower.includes(t))) return
+                results.push({
+                    id,
+                    name: year ? `${title} ${year}` : title,
+                    poster: $card.find('img').first().attr('src') ?? null,
+                    type: label.includes('سریال') ? 'series' : 'movie',
+                    imdbId,
+                    genres: normalizeText($card.attr('data-genre')).split(/[،,]/).map((g) => g.trim()).filter(Boolean),
+                })
+            })
+            if (results.length) {
+                this.logger.debug('AslMoviez search completed', {query, resultCount: results.length, theme: 'film_cat'})
+                return results
+            }
             $('.fc6_poster').each((_, poster) => {
                 const link = $(poster).closest('a') || $(poster).find('a').first()
                 const href = link.attr('href')
@@ -232,7 +260,8 @@ export default class Aslmoviez extends HtmlSource {
             const imdbId = imdbHref.match(/\/title\/(tt\d+)/)?.[1] ?? null
 
             const isSeries = type === 'series' || isSeriesPage($)
-            const links = isSeries ? parseAslmoviezSeriesLinks($) : parseAslmoviezMovieLinks($)
+            let links = isSeries ? parseAslmoviezSeriesLinks($) : parseAslmoviezMovieLinks($)
+            if (!links.length) links = extractVideoLinks($)
 
             const result = {path, title, imdbId, isSeries, links}
             this.logger.debug('AslMoviez detail completed', {
