@@ -30,6 +30,7 @@ import {createFetchHttpClient} from './http-client.js'
 import {createWorkerProxyConfig, handleProxyRequest} from './proxy.js'
 import {decodeAddonConfig, mergeEnv, PROVIDER_KEY_TO_ENV, isConfigFlagOn} from './config.js'
 import {runSourceDiagnostics} from './diag.js'
+import {createF2RelayClient} from './f2-relay.js'
 
 const ADDON_PREFIX = 'ip'
 const ADDON_VERSION = '3.2.20'
@@ -105,7 +106,7 @@ export function createWorkerManifest(env = {}) {
 
 export function createWorkerProviders({env = {}, logger = console, httpClient} = {}) {
     return [
-        new F2Media(env.F2MEDIA_BASEURL, logger, httpClient, env),
+        new F2Media(env.F2MEDIA_BASEURL, logger, createF2RelayClient(httpClient, env), env),
         new Peepboxtv(env.PEEPBOXTV_BASEURL, logger, httpClient, env),
         new Cinamatic(env.CINAMATIC_BASEURL, logger, httpClient, env),
         new Aslmoviez(env.ASLMOVIEZ_BASEURL, logger, httpClient, env),
@@ -244,7 +245,8 @@ function rankFromTitle(title) {
     return -1
 }
 const DUB_HINT = /دوبله|dubbed|persian dub/i
-const IRAN_ONLY_HOSTS = /(^|\.)(irankala-dlhost[a-z0-9-]*\.top|varzeshha\d*-uploader\.top)$/i
+// bvxbbajdhgxd9g87jwb463wx.abrtech.top is F2Media's old mirror; it redirects to a mehracdn host that 503s abroad.
+const IRAN_ONLY_HOSTS = /(^|\.)(irankala-dlhost[a-z0-9-]*\.top|varzeshha\d*-uploader\.top|bvxbbajdhgxd9g87jwb463wx\.abrtech\.top|sjdcbjhdbscjhbsdjcbjsd\.mehracdn\.com)$/i
 function hostOf(url) {
     try { return new URL(String(url || '')).hostname } catch { return '' }
 }

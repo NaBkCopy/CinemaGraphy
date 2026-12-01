@@ -14,11 +14,12 @@ const F2MEDIA_HOSTS = [
     'film2media.pw',
     'f2m.site',
     'rayanvand.top',
+    'f2my.top',
 ]
 function normHost(host) {
     return String(host || '').replace(/^www\./i, '').toLowerCase()
 }
-function isF2MediaHost(host) {
+export function isF2MediaHost(host) {
     const h = normHost(host)
     return F2MEDIA_HOSTS.some((d) => h === d || h.endsWith('.' + d))
 }
