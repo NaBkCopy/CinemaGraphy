@@ -4,7 +4,7 @@ import HtmlSource, {decodePagePath, isHttpUrl, normalizeText} from './html-sourc
 import {logAxiosError, searchAndGetTMDB} from '../utils.js'
 
 /** Preferred live domain — myf2m.info series pages often truncate/timeout from Vercel. */
-export const DEFAULT_F2MEDIA_BASEURL = 'https://www.film2med.top'
+export const DEFAULT_F2MEDIA_BASEURL = 'https://www.rayanvand.top'
 /** Hosts that serve the same Film2Media content (www optional). */
 const F2MEDIA_HOSTS = [
     'film2med.top',
@@ -77,7 +77,7 @@ function urlFromOnclick(value) {
 function extractQualityFromFilename(url) {
     const s = String(url ?? '')
     const match = s.match(/(?:^|[._\-\/])((?:2160|1080|720|480|360)p)(?:[._\-\/]|$)/i)
-        || s.match(/((?:2160|1080|720|480|360)p)/i)
+        || s.match(/ ((?:2160|1080|720|480|360)p) /i)
     return match?.[1]?.toLowerCase() ?? null
 }
 
@@ -305,6 +305,16 @@ export default class F2Media extends HtmlSource {
         super(normalized, logger, httpClient)
         this.providerID = `${this.key}${this.idSeparator}`
         this.tmdbApiKey = env.TMDB_API_KEY
+        this.cookie = String(env?.F2MEDIA_COOKIE || process.env?.F2MEDIA_COOKIE || '').trim()
+    }
+
+    requestConfig(extra = {}) {
+        const base = super.requestConfig ? super.requestConfig(extra) : { headers: {} }
+        const headers = { ...(base.headers || {}), ...(extra.headers || {}) }
+        if (this.cookie) {
+            headers.Cookie = this.cookie
+        }
+        return { ...base, ...extra, headers }
     }
 
     /** Accept any known Film2Media host so domain switches do not drop results. */
