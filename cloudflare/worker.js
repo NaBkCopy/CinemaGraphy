@@ -267,7 +267,7 @@ function rankFromTitle(title) {
 }
 const DUB_HINT = /دوبله|dubbed|persian dub/i
 // bvxbbajdhgxd9g87jwb463wx.abrtech.top is F2Media's old mirror; it redirects to a mehracdn host that 503s abroad.
-const IRAN_ONLY_HOSTS = /(^|\.)(irankala-dlhost[a-z0-9-]*\.top|varzeshha\d*-uploader\.top|bvxbbajdhgxd9g87jwb463wx\.abrtech\.top|sjdcbjhdbscjhbsdjcbjsd\.mehracdn\.com)$/i
+const IRAN_ONLY_HOSTS = /(^|\.)(irankala-dlhost[a-z0-9-]*\.top|varzeshha\d*-uploader\.top|bvxbbajdhgxd9g87jwb463wx\.abrtech\.top|sjdcbjhdbscjhbsdjcbjsd\.mehracdn\.com|salamcinama\.ir|upera\.tv)$/i
 function hostOf(url) {
     try { return new URL(String(url || '')).hostname } catch { return '' }
 }
