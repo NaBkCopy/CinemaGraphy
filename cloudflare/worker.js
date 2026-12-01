@@ -864,6 +864,14 @@ function namakadeTitleStreams(title, type, season, episode, env, httpClient) {
     return Promise.race([work, new Promise((resolve) => setTimeout(() => resolve([]), 12_000))])
 }
 
+/** Edge cache key: per stream id, per user config (/c/<cfg>/) and per viewer country (Iran-only hosts are filtered by country). */
+function streamCacheKey(request, route, env) {
+    const u = new URL(request.url)
+    const cfg = (u.pathname.match(/^\/c\/([^/]+)\//) || [])[1] || '-'
+    const country = String(env?.__VIEWER_COUNTRY || '-').toUpperCase()
+    return new Request(`${u.origin}/__stream_cache/${country}/${cfg}/${route.type}/${encodeURIComponent(route.id)}`)
+}
+
 async function streamResponse(route, providers, services, logger, httpClient, env, request = null) {
     try {
         if (String(route.id || '').startsWith(FARSIPLEX_PREFIX) && isFarsiplexEnabled(env)) {
@@ -905,7 +913,7 @@ async function streamResponse(route, providers, services, logger, httpClient, en
         // Edge Cache API — second request for same episode is near-instant (like warm Vercel)
         try {
             if (request && typeof caches !== 'undefined' && caches.default) {
-                const ck = new Request(new URL(request.url).origin + `/__stream_cache/${route.type}/${encodeURIComponent(route.id)}`)
+                const ck = streamCacheKey(request, route, env)
                 const hit = await caches.default.match(ck)
                 if (hit) return hit
             }
@@ -1170,7 +1178,7 @@ export function createWorkerHandler(options = {}) {
                                     ok = Array.isArray(parsed?.streams) && parsed.streams.length > 0
                                 } catch { ok = false }
                                 if (ok) {
-                                    const ck = new Request(new URL(request.url).origin + `/__stream_cache/${route.type}/${encodeURIComponent(route.id)}`)
+                                    const ck = streamCacheKey(request, route, env)
                                     const headers = new Headers(response.headers)
                                     headers.set('content-type', 'application/json; charset=utf-8')
                                     headers.set('cache-control', 'public, max-age=90, s-maxage=90')
