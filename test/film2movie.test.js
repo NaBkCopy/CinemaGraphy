@@ -33,3 +33,11 @@ test('Film2Movie checks the IMDb id before listing dubs', async () => {
     const wrong = await film2movieStreamsForTitle({imdbId: 'tt9999999', title: 'Interstellar', type: 'movie'}, env, http)
     assert.equal(wrong.length, 0)
 })
+
+test('Film2Movie stream relay only accepts ftk.pw download hosts', async () => {
+    const {isFtkStreamHost} = await import('../api/f2mstream.js')
+    assert.equal(isFtkStreamHost('cdn.ftk.pw'), true)
+    assert.equal(isFtkStreamHost('dl13.ftk.pw'), true)
+    assert.equal(isFtkStreamHost('evil.example'), false)
+    assert.equal(isFtkStreamHost('cdn.ftk.pw.evil.example'), false)
+})
