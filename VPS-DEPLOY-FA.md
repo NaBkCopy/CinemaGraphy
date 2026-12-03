@@ -73,3 +73,23 @@ Reverse proxy روی پورت ۸۰/۴۴۳ تا استریمیو با HTTPS کا�
 5. منیفست را در استریمیو نصب کن
 
 اگر اوکی بود همان سرور را ارتقا بده.
+
+## ۶) ایندکسر تلگرام (اختیاری)
+
+استریم‌های دوبله فارسی را از ربات‌های دانلود تلگرام پیدا می‌کند. فقط روی سرور (`server.js`) کار می‌کند. راهنمای کامل: `docs/TELEGRAM.md`.
+
+1. با یک اکانت تلگرام **یدکی**، روی کامپیوتر خودت: `npm install` و بعد `npm run tg:login`. شماره، کد ورود و رمز دو مرحله‌ای را می‌پرسد و سه خط چاپ می‌کند.
+2. این سه خط را در `/etc/cinemagraphy.env` بگذار:
+
+```env
+TG_API_ID=...
+TG_API_HASH=...
+TG_SESSION=...
+TG_DB_PATH=/var/lib/cinemagraphy/telegram-index.json
+```
+
+3. ربات را در `telegram/recipes.json` اضافه کن (نمونه: `telegram/recipes.example.json`) و سرویس را ری‌استارت کن: `sudo systemctl restart cinemagraphy`
+4. تست زنده با لاگ کامل هر مرحله: `npm run test-bot -- "Breaking Bad" S02E05`
+5. سلامت: `https://دامنه/tg/health`
+
+`TG_SESSION` یعنی ورود کامل به آن اکانت؛ فقط در فایل env سرور بماند، نه در گیت و نه در چت. ربات همیشه «دوبله» را می‌زند و هیچ‌وقت «زیرنویس» را؛ اگر دوبله نباشد، استریمی برنمی‌گرداند.

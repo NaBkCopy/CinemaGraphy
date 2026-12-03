@@ -14,6 +14,7 @@ import {pathToFileURL} from 'node:url'
 import {createWorkerHandler} from './cloudflare/worker.js'
 import f2relay from './api/f2relay.js'
 import f2mstream from './api/f2mstream.js'
+import {createTelegramFromEnv, handleTelegramRequest, parseStreamPath, telegramStreamsFor} from './telegram/http.js'
 
 // Small in-memory stand-in for the Workers Cache API (caches.default), used for the 90 s stream cache.
 export function createMemoryCache({maxEntries = 2000} = {}) {
@@ -49,6 +50,19 @@ export function loadServerEnv(processEnv = process.env, wranglerPath = new URL('
     return env
 }
 
+/** Put the Telegram streams first in a /stream/ JSON response (dubbed, so they lead). */
+export async function mergeTelegramStreams(response, tgStreamsPromise) {
+    const extra = await tgStreamsPromise
+    if (!extra?.length || response.status !== 200) return response
+    let data
+    try { data = JSON.parse(await response.clone().text()) } catch { return response }
+    const streams = [...extra, ...(Array.isArray(data?.streams) ? data.streams : [])]
+    const headers = new Headers(response.headers)
+    headers.delete('content-length')
+    headers.set('cache-control', 'no-store')
+    return new Response(JSON.stringify({...data, streams}), {status: 200, headers})
+}
+
 function publicBase(req, env) {
     const fixed = String(env.PUBLIC_BASE_URL || '').replace(/\/+$/, '')
     if (fixed) return fixed
@@ -57,7 +71,7 @@ function publicBase(req, env) {
     return `${proto === 'https' ? 'https' : 'http'}://${host}`
 }
 
-export function createServer(env = loadServerEnv()) {
+export function createServer(env = loadServerEnv(), {telegram = createTelegramFromEnv(env), fetcher = fetch} = {}) {
     if (typeof globalThis.caches === 'undefined') globalThis.caches = {default: createMemoryCache()}
     const handler = createWorkerHandler()
     return http.createServer(async (req, res) => {
@@ -69,6 +83,11 @@ export function createServer(env = loadServerEnv()) {
             if (!reqEnv.FILM2MOVIE_RELAY_URL) reqEnv.FILM2MOVIE_RELAY_URL = `${base}/api/f2mstream`
             if (/^\/api\/f2relay(?:\?|$)/.test(path)) return await f2relay(req, res)
             if (/^\/api\/f2mstream(?:\?|$)/.test(path)) return await f2mstream(req, res)
+            // Telegram indexer: video relay and health (only when TG_* settings are present).
+            if (path.startsWith('/tg/') && await handleTelegramRequest(telegram, req, res)) return
+            // Persian-dub streams found through Telegram bots, looked up next to the other sources.
+            const tgPath = telegram && req.method === 'GET' ? parseStreamPath(path.split('?')[0]) : null
+            const tgStreams = tgPath ? telegramStreamsFor(telegram, path.split('?')[0], base, env, fetcher).catch(() => []) : null
 
             const headers = new Headers()
             for (const [k, v] of Object.entries(req.headers)) {
@@ -81,7 +100,8 @@ export function createServer(env = loadServerEnv()) {
             const controller = new AbortController()
             res.on('close', () => { if (!res.writableFinished) controller.abort() })
             const request = new Request(`${base}${path}`, {method: req.method, headers, signal: controller.signal})
-            const response = await handler(request, reqEnv)
+            let response = await handler(request, reqEnv)
+            if (tgStreams) response = await mergeTelegramStreams(response, tgStreams)
 
             res.statusCode = response.status
             response.headers.forEach((v, k) => {
@@ -105,8 +125,15 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const env = loadServerEnv()
     const port = Number(env.PORT) > 0 ? Number(env.PORT) : 7000
     const host = env.HOST || '127.0.0.1'
-    const server = createServer(env)
+    const telegram = createTelegramFromEnv(env)
+    const server = createServer(env, {telegram})
     server.listen(port, host, () => console.log(`CinemaGraphy server on http://${host}:${port}/manifest.json`))
+    if (telegram) {
+        // Log in at start so the first stream request doesn't wait for it; check bots periodically.
+        telegram.connect().catch(() => {})
+        telegram.startHealthTimer()
+        console.log(`Telegram indexer on: ${telegram.recipes.map((r) => '@' + r.bot).join(', ')}`)
+    }
     const stop = () => server.close(() => process.exit(0))
     process.once('SIGTERM', stop)
     process.once('SIGINT', stop)
