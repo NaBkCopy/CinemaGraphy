@@ -61,8 +61,11 @@ export async function mergeTelegramStreams(response, tgStreamsPromise, {checker 
     let data
     try { data = JSON.parse(await response.clone().text()) } catch { return response }
     let rest = Array.isArray(data?.streams) ? data.streams : []
-    const checking = checker ? checker.filter(rest, {skip: (s) => /\/tg\/v\//.test(s.url), localize}).catch(() => rest) : Promise.resolve(rest)
+    const dropped = []
+    const onDrop = (st, why) => { let host = ''; try { host = new URL(st.url).host } catch { /* */ } dropped.push(`${host}: ${why}`) }
+    const checking = checker ? checker.filter(rest, {skip: (s) => /\/tg\/v\//.test(s.url), localize, onDrop}).catch(() => rest) : Promise.resolve(rest)
     const [extra, checked] = await Promise.all([Promise.resolve(tgStreamsPromise).catch(() => []), checking])
+    if (dropped.length) console.log(JSON.stringify({level: 'info', message: 'dead links hidden', total: rest.length, hidden: dropped.length, why: dropped.slice(0, 20)}))
     if (!extra?.length && checked.length === rest.length) return response
     rest = checked
     const streams = [...(extra || []), ...rest]

@@ -14,7 +14,8 @@ async function withServer(fn) {
         if (req.url.startsWith('/html')) { res.writeHead(200, {'content-type': 'text/html'}); return res.end('<html>login</html>') }
         if (req.url.startsWith('/playlist.m3u8')) { res.writeHead(200, {'content-type': 'text/html'}); return res.end('#EXTM3U') }
         if (req.url.startsWith('/slow')) return setTimeout(() => { res.writeHead(200); res.end('x') }, 1500)
-        if (req.url.startsWith('/referer') && req.headers.referer !== 'https://site/') { res.writeHead(403); return res.end() }
+        if (req.url.startsWith('/referer') && req.headers.referer !== 'https://site/') { res.writeHead(404); return res.end() }
+        if (req.url.startsWith('/geo')) { res.writeHead(403); return res.end() }
         if (req.url.startsWith('/referer')) { res.writeHead(200, {'content-type': 'video/mp4'}); return res.end('x') }
         res.writeHead(404); res.end()
     })
@@ -22,7 +23,7 @@ async function withServer(fn) {
     try { return await fn(`http://127.0.0.1:${server.address().port}`, hits) } finally { server.close() }
 }
 
-test('keeps links that answer with video, hides 404, web pages and slow links', () => withServer(async (base, hits) => {
+test('keeps links that answer with video or don\'t answer in time, hides 404 and web pages', () => withServer(async (base, hits) => {
     const checker = createLinkChecker({timeoutMs: 300})
     const streams = [
         {title: 'good', url: `${base}/ok.mkv`},
@@ -36,7 +37,7 @@ test('keeps links that answer with video, hides 404, web pages and slow links', 
         {title: 'telegram', url: `${base}/tg/v/abc/x.mkv`},
     ]
     const kept = await checker.filter(streams, {skip: (s) => /\/tg\/v\//.test(s.url)})
-    assert.deepEqual(kept.map((s) => s.title), ['good', 'redirect', 'hls', 'needs referer', 'torrent', 'telegram'])
+    assert.deepEqual(kept.map((s) => s.title), ['good', 'redirect', 'hls', 'slow', 'needs referer', 'torrent', 'telegram'])
     assert.ok(hits.every((h) => h.endsWith('bytes=0-0')), 'only one byte is asked for')
     assert.ok(!hits.some((h) => h.startsWith('/tg/')), 'Telegram links are not checked')
 }))
@@ -73,4 +74,15 @@ test('stream response: Telegram first, dead links gone, the rest shown when Tele
     assert.deepEqual(noTg.streams.map((s) => s.title), ['ok'])
     const failedTg = await (await mergeTelegramStreams(make(), Promise.reject(new Error('x')), {checker})).json()
     assert.deepEqual(failedTg.streams.map((s) => s.title), ['ok'])
+}))
+
+test('403 (often a region block) and timeouts keep the link and do not mark the site down', () => withServer(async (base) => {
+    const checker = createLinkChecker({timeoutMs: 200, hostDownAfter: 2})
+    const dropped = []
+    const kept = await checker.filter([{url: `${base}/geo1.mkv`}, {url: `${base}/geo2.mkv`}, {url: `${base}/slow.mkv`}, {url: `${base}/ok.mkv`}], {onDrop: (s, why) => dropped.push(why)})
+    assert.equal(kept.length, 4)
+    assert.deepEqual(dropped, [])
+    const gone = []
+    await checker.filter([{url: `${base}/missing.mkv`}], {onDrop: (s, why) => gone.push(why)})
+    assert.deepEqual(gone, ['http 404'])
 }))

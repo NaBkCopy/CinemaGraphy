@@ -89,7 +89,7 @@ On the server, stop the service first (`sudo systemctl stop cinemagraphy`) or us
 | `TG_ENABLED` | on | `0` turns it off without removing the login |
 | `TG_RECIPES_FILE` / `TG_RECIPES` | `telegram/recipes.json` | bot recipes |
 | `TG_DB_PATH` | `./data/telegram-index.json` | cache file. On Oracle use `/var/lib/cinemagraphy/telegram-index.json` |
-| `TG_STREAM_WAIT_MS` | `12000` | how long a stream request waits for a new lookup. Longer lookups keep running and show up the next time the episode is opened. |
+| `TG_STREAM_WAIT_MS` | `14000` | how long a stream request waits for a new lookup. Longer lookups keep running and show up the next time the episode is opened. |
 | `TG_ACTION_GAP_MS` | `1500` | minimum time between two actions of the account (flood protection) |
 | `TG_STEP_TIMEOUT_MS`, `TG_FLOW_TIMEOUT_MS` | `20000`, `90000` | defaults for all recipes |
 | `TG_QUALITY_ORDER` | `1080,720,2160,1440,576,480,360` | default quality preference |
@@ -98,7 +98,7 @@ On the server, stop the service first (`sudo systemctl stop cinemagraphy`) or us
 | `TG_ADMIN_KEY` | `ADMIN_PASSWORD` | key for the detailed health page |
 | `TG_LINK_SECRET` | random, saved in the cache file | signs the `/tg/v/` ids |
 | `TG_DEBUG` | off | `1` logs every step of every lookup |
-| `LINK_CHECK` | on | `0` turns off the dead-link filter (each non-Telegram link gets a 1-byte request, 3 s max; dead links are hidden) |
+| `LINK_CHECK` | on | `0` turns off the dead-link filter (each non-Telegram link gets a 1-byte request, 3 s max; links answering 404/5xx or a web page are hidden; timeouts and 401/403/429 are kept) |
 | `LINK_CHECK_TIMEOUT_MS` | `3000` | how long a link may take to answer |
 
 ## How it behaves
