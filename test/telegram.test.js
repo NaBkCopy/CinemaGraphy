@@ -12,7 +12,7 @@ import {decide, FlowError, runFlow} from '../telegram/engine.js'
 import {fillTemplate, loadRecipes, normalizeRecipe} from '../telegram/recipe.js'
 import {createStore, cacheKey} from '../telegram/store.js'
 import {createKeyedQueue, createPacer} from '../telegram/queue.js'
-import {createTelegramIndexer} from '../telegram/indexer.js'
+import {createTelegramIndexer, encodeDirectUrl} from '../telegram/indexer.js'
 import {createTelegramFromEnv, handleTelegramRequest, parseStreamPath, parseVideoId} from '../telegram/http.js'
 import {snapshotFromMessage} from '../telegram/transport.js'
 import {createMockTelegram} from '../test-support/mock-telegram.js'
@@ -513,18 +513,25 @@ describe('direct link next to the file (for Nuvio audio mixing)', () => {
         const plain = await runFlow({transport: createMockTelegram({mobo: true, fileWithLink: true}), recipe: recipe({imdbStart: '/start {imdb}', preferLink: false}), query: {type: 'movie', title: 'Inception', imdbId: 'tt1375666'}, pollMs: 20, pace: fastPacer().pace})
         assert.equal(plain.result.kind, 'file')
     })
-    test('stream points straight at the link while fresh, at the refreshing relay when old', async () => {
+    test('relay first for watching, plus the direct link for audio while fresh; relay only when old', async () => {
         const mock = createMockTelegram({mobo: true, fileWithLink: true})
         const idx = createTelegramIndexer({recipes: [recipe({imdbStart: '/start {imdb}'})], store: createStore(), getTransport: async () => mock, pacer: fastPacer(), waitMs: 4000, pollMs: 20, urlTtlMs: 200})
         const q = {type: 'movie', title: 'Inception', year: 2010, imdbId: 'tt1375666'}
-        const [fresh] = await idx.findStreams(q, {baseUrl: 'https://me'})
-        assert.equal(fresh.url, 'https://dl.example.com/v2/Inception.720p.Farsi.Dubbed(Mock).mkv')
-        assert.ok(fresh.behaviorHints.videoSize)
+        const fresh = await idx.findStreams(q, {baseUrl: 'https://me'})
+        assert.equal(fresh.length, 2)
+        assert.match(fresh[0].url, /^https:\/\/me\/tg\/v\//)
+        assert.ok(fresh[0].behaviorHints.videoSize)
+        assert.equal(fresh[1].url, 'https://dl.example.com/v2/Inception.720p.Farsi.Dubbed%28Mock%29.mkv')
+        assert.equal(fresh[1].behaviorHints, undefined)
+        assert.match(fresh[1].title, /audio/)
+        const target = await idx.resolve(fresh[0].url.split('/')[5])
+        assert.equal(target.kind, 'file', 'the relay streams the Telegram file')
         await new Promise((r) => setTimeout(r, 250))
-        const [old] = await idx.findStreams(q, {baseUrl: 'https://me'})
-        assert.match(old.url, /^https:\/\/me\/tg\/v\//)
-        const target = await idx.resolve(old.url.split('/')[5])
-        assert.equal(target.kind, 'url')
-        assert.match(mock.actions.at(-1).text, /^\/start fileid_/, 'refreshed from the hand-off code')
+        const old = await idx.findStreams(q, {baseUrl: 'https://me'})
+        assert.equal(old.length, 1)
+        assert.match(old[0].url, /^https:\/\/me\/tg\/v\//)
+    })
+    test('encodeDirectUrl escapes brackets and spaces only', () => {
+        assert.equal(encodeDirectUrl('https://x/a (1) [b].mkv?q=1'), 'https://x/a%20%281%29%20%5Bb%5D.mkv?q=1')
     })
 })

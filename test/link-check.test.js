@@ -86,3 +86,28 @@ test('403 (often a region block) and timeouts keep the link and do not mark the 
     await checker.filter([{url: `${base}/missing.mkv`}], {onDrop: (s, why) => gone.push(why)})
     assert.deepEqual(gone, ['http 404'])
 }))
+
+test('503 (busy server) keeps the link and does not mark the site down', async () => {
+    const fetcher = async () => new Response('busy', {status: 503})
+    const checker = createLinkChecker({fetcher, hostDownAfter: 1})
+    const dropped = []
+    const kept = await checker.filter([{url: 'https://busy.example/a.mkv'}, {url: 'https://busy.example/b.mkv'}], {onDrop: (s, why) => dropped.push(why)})
+    assert.equal(kept.length, 2)
+    assert.deepEqual(dropped, [])
+    assert.equal(checker.stats().hostsDown, 0)
+})
+
+test('never more than 2 checks at once against one host', async () => {
+    let now = 0
+    let peak = 0
+    const fetcher = async () => {
+        peak = Math.max(peak, ++now)
+        await new Promise((r) => setTimeout(r, 30))
+        now--
+        return new Response('x', {status: 206, headers: {'content-type': 'video/mp4'}})
+    }
+    const checker = createLinkChecker({fetcher})
+    const streams = Array.from({length: 6}, (_, i) => ({url: `https://one.example/${i}.mkv`}))
+    assert.equal((await checker.filter(streams)).length, 6)
+    assert.equal(peak, 2)
+})

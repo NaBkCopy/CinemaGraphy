@@ -2,8 +2,8 @@
 // source bots (see engine.js), with a cache, one conversation per bot, account-wide pacing,
 // one retry, and a periodic health check.
 //
-// Streams point at this server's /tg/v/<id>/<file> relay. The relay asks the indexer for the
-// current file or link (resolve), refreshing it from the cached hand-off code when it expired.
+// Streams point at this server's /tg/v/<id>/<file> relay, plus the bot's direct link while it is
+// fresh. The relay asks the indexer for the current file or link (resolve), refreshing it from the cached hand-off code when it expired.
 import {FlowError, runFlow} from './engine.js'
 import {createKeyedQueue, createPacer} from './queue.js'
 import {cacheKey} from './store.js'
@@ -19,6 +19,11 @@ export function humanSize(bytes) {
 function safeFileName(name, fallback) {
     const n = String(name || '').replace(/[^\p{L}\p{N}._ -]+/gu, '').trim().replace(/\s+/g, '.')
     return (n || fallback).slice(0, 120)
+}
+
+/** Make a direct link safe for players that choke on ( ) [ ] or spaces in urls. */
+export function encodeDirectUrl(url) {
+    return String(url).replace(/[()\[\] ]/g, (c) => encodeURIComponent(c).replace('(', '%28').replace(')', '%29'))
 }
 
 const RETRYABLE = new Set(['timeout', 'stuck'])
@@ -94,18 +99,18 @@ export function createTelegramIndexer({
         const r = entry.result || {}
         const quality = r.quality ? `${r.quality === 2160 ? '4K 2160' : r.quality}p` : ''
         const fileName = safeFileName(r.fileName, `${entry.id}.mp4`)
-        // A fresh direct link goes straight to the player (no server traffic, works with Nuvio's
-        // audio-from-another-source); an old one goes through /tg/v/, which refreshes it first.
-        const directFresh = r.kind === 'url' && r.url && Date.now() - (entry.refreshedAt || entry.at) < urlTtlMs
-        return {
-            url: directFresh ? r.url : `${baseUrl}/tg/v/${entry.id}/${encodeURIComponent(fileName)}`,
-            title: formatStreamTitle({
-                providerKey: 'telegram',
-                quality,
-                size: humanSize(r.size),
-                audioType: 'dubbed',
-                extraText: `${recipe.label} ${r.fileName || ''} دوبله`,
-            }),
+        const title = formatStreamTitle({
+            providerKey: 'telegram',
+            quality,
+            size: humanSize(r.size),
+            audioType: 'dubbed',
+            extraText: `${recipe.label} ${r.fileName || ''} دوبله`,
+        })
+        // The relay streams Telegram's own file through this server (fast seeking) and refreshes
+        // an expired file or link first.
+        const relay = {
+            url: `${baseUrl}/tg/v/${entry.id}/${encodeURIComponent(fileName)}`,
+            title,
             behaviorHints: {
                 notWebReady: true,
                 bingeGroup: `tg-${recipe.name}-${r.quality || 'x'}`,
@@ -113,6 +118,12 @@ export function createTelegramIndexer({
                 ...(r.size ? {videoSize: Number(r.size)} : {}),
             },
         }
+        // A fresh direct link is offered as well: no server traffic, and usable as the audio
+        // source in Nuvio (which wants a plain url without hints).
+        const directFresh = r.kind === 'url' && r.url && Date.now() - (entry.refreshedAt || entry.at) < urlTtlMs
+        if (!directFresh) return [relay]
+        const direct = {url: encodeDirectUrl(r.url), title: `${title}\n🎧 Direct link (use as audio source)`}
+        return r.msgId ? [relay, direct] : [direct]
     }
 
     return {
@@ -128,7 +139,7 @@ export function createTelegramIndexer({
             const jobs = wanted.map((recipe) => lookup(recipe, query).then(({entry}) => (entry?.status === 'ok' ? toStream(recipe, entry, baseUrl) : null)).catch(() => null))
             const timer = new Promise((resolve) => { const t = setTimeout(() => resolve('timeout'), wait); t.unref?.() })
             const settled = await Promise.all(jobs.map((j) => Promise.race([j, timer.then(() => null)])))
-            return settled.filter(Boolean)
+            return settled.filter(Boolean).flat()
         },
 
         /**
@@ -142,16 +153,18 @@ export function createTelegramIndexer({
             if (!recipe) return null
             const transport = await getTransport()
             const r = entry.result
-            if (r.kind === 'url' && Date.now() - (entry.refreshedAt || entry.at) < urlTtlMs) return {kind: 'url', url: r.url}
-            if (r.kind === 'file') {
+            // Telegram's own file first (the relay seeks fast through it), then a fresh direct link.
+            if (r.msgId) {
                 const live = await transport.getMessage(r.bot, r.msgId).catch(() => null)
                 if (live?.snapshot?.media) return {kind: 'file', raw: live.raw, size: live.snapshot.media.size, fileName: live.snapshot.media.fileName, mimeType: live.snapshot.media.mimeType}
             }
+            if (r.kind === 'url' && r.url && Date.now() - (entry.refreshedAt || entry.at) < urlTtlMs) return {kind: 'url', url: r.url}
             const refreshed = await this.refresh(entry.key)
             if (!refreshed) return null
-            if (refreshed.kind === 'url') return {kind: 'url', url: refreshed.url}
+            if (!refreshed.msgId && refreshed.kind === 'url') return {kind: 'url', url: refreshed.url}
             const live = await transport.getMessage(refreshed.bot, refreshed.msgId).catch(() => null)
-            return live?.snapshot?.media ? {kind: 'file', raw: live.raw, size: live.snapshot.media.size, fileName: live.snapshot.media.fileName, mimeType: live.snapshot.media.mimeType} : null
+            if (live?.snapshot?.media) return {kind: 'file', raw: live.raw, size: live.snapshot.media.size, fileName: live.snapshot.media.fileName, mimeType: live.snapshot.media.mimeType}
+            return refreshed.kind === 'url' && refreshed.url ? {kind: 'url', url: refreshed.url} : null
         },
 
         /** Get a fresh file/link for a cached entry: hand-off code first, full search second. */
