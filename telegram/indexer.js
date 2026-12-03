@@ -136,7 +136,21 @@ export function createTelegramIndexer({
         async findStreams(query, {baseUrl, wait = waitMs} = {}) {
             const wanted = recipes.filter((r) => r.types.includes(query.type === 'series' ? 'series' : 'movie'))
             if (!query.title || !wanted.length) return []
-            const jobs = wanted.map((recipe) => lookup(recipe, query).then(({entry}) => (entry?.status === 'ok' ? toStream(recipe, entry, baseUrl) : null)).catch(() => null))
+            const started = Date.now()
+            const self = this
+            // A cached direct link older than urlTtlMs is not shown (it may have expired), so get a
+            // fresh one from the bot's hand-off code first. If it isn't back in time the relay alone
+            // is shown, and the refresh finishes in the background so the next open has both again.
+            async function withFreshLink(key, entry) {
+                const r = entry.result || {}
+                const stale = r.kind === 'url' && r.url && Date.now() - (entry.refreshedAt || entry.at) >= urlTtlMs
+                if (!stale) return entry
+                const left = wait - (Date.now() - started) - 300
+                if (left <= 0) { self.refresh(key).catch(() => null); return entry }
+                const refreshed = await Promise.race([self.refresh(key).catch(() => null), new Promise((res) => { const t = setTimeout(() => res(null), left); t.unref?.() })])
+                return refreshed ? store.get(key) || entry : entry
+            }
+            const jobs = wanted.map((recipe) => lookup(recipe, query).then(async ({key, entry}) => (entry?.status === 'ok' ? toStream(recipe, await withFreshLink(key, entry), baseUrl) : null)).catch(() => null))
             const timer = new Promise((resolve) => { const t = setTimeout(() => resolve('timeout'), wait); t.unref?.() })
             const settled = await Promise.all(jobs.map((j) => Promise.race([j, timer.then(() => null)])))
             return settled.filter(Boolean).flat()

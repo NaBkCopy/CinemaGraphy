@@ -513,7 +513,7 @@ describe('direct link next to the file (for Nuvio audio mixing)', () => {
         const plain = await runFlow({transport: createMockTelegram({mobo: true, fileWithLink: true}), recipe: recipe({imdbStart: '/start {imdb}', preferLink: false}), query: {type: 'movie', title: 'Inception', imdbId: 'tt1375666'}, pollMs: 20, pace: fastPacer().pace})
         assert.equal(plain.result.kind, 'file')
     })
-    test('relay first for watching, plus the direct link for audio while fresh; relay only when old', async () => {
+    test('relay first for watching, plus the direct link for audio; an old link is refreshed first', async () => {
         const mock = createMockTelegram({mobo: true, fileWithLink: true})
         const idx = createTelegramIndexer({recipes: [recipe({imdbStart: '/start {imdb}'})], store: createStore(), getTransport: async () => mock, pacer: fastPacer(), waitMs: 4000, pollMs: 20, urlTtlMs: 200})
         const q = {type: 'movie', title: 'Inception', year: 2010, imdbId: 'tt1375666'}
@@ -527,9 +527,14 @@ describe('direct link next to the file (for Nuvio audio mixing)', () => {
         const target = await idx.resolve(fresh[0].url.split('/')[5])
         assert.equal(target.kind, 'file', 'the relay streams the Telegram file')
         await new Promise((r) => setTimeout(r, 250))
-        const old = await idx.findStreams(q, {baseUrl: 'https://me'})
-        assert.equal(old.length, 1)
-        assert.match(old[0].url, /^https:\/\/me\/tg\/v\//)
+        const before = mock.actions.length
+        const renewed = await idx.findStreams(q, {baseUrl: 'https://me'})
+        assert.equal(renewed.length, 2, 'the old direct link is refreshed inside the wait window')
+        assert.ok(mock.actions.slice(before).some((a) => /^\/start fileid_/.test(a.text || '')), 'refreshed from the hand-off code')
+        await new Promise((r) => setTimeout(r, 250))
+        const late = await idx.findStreams(q, {baseUrl: 'https://me', wait: 200})
+        assert.equal(late.length, 1, 'no time to refresh: relay only')
+        assert.match(late[0].url, /^https:\/\/me\/tg\/v\//)
     })
     test('encodeDirectUrl escapes brackets and spaces only', () => {
         assert.equal(encodeDirectUrl('https://x/a (1) [b].mkv?q=1'), 'https://x/a%20%281%29%20%5Bb%5D.mkv?q=1')
