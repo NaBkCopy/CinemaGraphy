@@ -29,7 +29,8 @@ export function createMockTelegram({
     fileAsLink = false, // file bot answers with a direct https link instead of a file
     extraGetStep = false, // file bot shows a "دریافت فایل" button first
     pageSize = 10,
-    mobo = false, // behave like @MoboMoviesBot: inline search, /start tt..., info card, dub/sub, quality hand-off
+    mobo = false,
+    fileWithLink = false, // file message also carries a "direct download" URL button (like @Dl1mobobot) // behave like @MoboMoviesBot: inline search, /start tt..., info card, dub/sub, quality hand-off
     fileBytes = Buffer.from('0123456789abcdefghijklmnopqrstuvwxyz'.repeat(100)),
 } = {}) {
     let nextId = 100
@@ -147,7 +148,8 @@ export function createMockTelegram({
             ? `${item.title.replace(/\W+/g, '.')}.S${pad(item.season)}E${pad(item.episode)}.${item.quality}p.Farsi.Dubbed.mkv`
             : `${item.title.replace(/\W+/g, '.')}.${item.quality}p.Farsi.Dubbed.mkv`
         if (fileAsLink) return post(fileBot, {text: `✅ لینک دانلود:\nhttps://dl.example.com/files/${name}`, links: [`https://dl.example.com/files/${name}`]})
-        return post(fileBot, {text: `${name}\n🎙 دوبله فارسی\n⚠️ این فایل تا ۱۰ دقیقه دیگر حذف می‌شود`, media: {fileName: name, size: fileBytes.length, mimeType: 'video/x-matroska', video: true}})
+        const buttons = fileWithLink ? [[link('📢 کانال', 'https://t.me/MockChannel')], [link('🔗 لینک دانلود مستقیم 🔗', `https://dl.example.com/v2/${name.replace('.mkv', '(Mock).mkv')}`)]] : []
+        return post(fileBot, {text: `${name}\n🎙 دوبله فارسی\n⚠️ این فایل تا ۱۰ دقیقه دیگر حذف می‌شود`, buttons, media: {fileName: name, size: fileBytes.length, mimeType: 'video/x-matroska', video: true}})
     }
 
     function onFileText(text) {

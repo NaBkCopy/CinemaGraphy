@@ -20,6 +20,7 @@
 //   "qualityOrder": [1080, 720, 2160, 480, 360],
 //   "linkPattern": "\\.(mkv|mp4)(\\?|$)",  // which http links count as the final video link
 //   "requireDub": true,              // never return anything not confirmed as Persian dub
+//   "preferLink": true,              // when a file comes with a direct link, give players the link
 //   "pressLoneButton": true,         // press a single unknown button (e.g. "Get file")
 //   "patterns": {                    // extra label patterns, added to the built-in ones
 //     "dub": "...", "sub": "...", "next": "...", "get": "...", "joined": "...",
@@ -51,6 +52,7 @@ const DEFAULTS = {
     qualityOrder: [1080, 720, 2160, 1440, 576, 480, 360],
     linkPattern: null,
     requireDub: true,
+    preferLink: true,
     pressLoneButton: true,
     maxSteps: 30,
     maxPages: 15,

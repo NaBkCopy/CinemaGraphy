@@ -94,8 +94,11 @@ export function createTelegramIndexer({
         const r = entry.result || {}
         const quality = r.quality ? `${r.quality === 2160 ? '4K 2160' : r.quality}p` : ''
         const fileName = safeFileName(r.fileName, `${entry.id}.mp4`)
+        // A fresh direct link goes straight to the player (no server traffic, works with Nuvio's
+        // audio-from-another-source); an old one goes through /tg/v/, which refreshes it first.
+        const directFresh = r.kind === 'url' && r.url && Date.now() - (entry.refreshedAt || entry.at) < urlTtlMs
         return {
-            url: `${baseUrl}/tg/v/${entry.id}/${encodeURIComponent(fileName)}`,
+            url: directFresh ? r.url : `${baseUrl}/tg/v/${entry.id}/${encodeURIComponent(fileName)}`,
             title: formatStreamTitle({
                 providerKey: 'telegram',
                 quality,

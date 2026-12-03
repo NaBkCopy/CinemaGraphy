@@ -162,10 +162,14 @@ export function decide(changed, ctx) {
         if (fail) return {type: 'fail', status: 'notfound', reason: fail}
         const describe = `${chosen.media.fileName || ''} ${chosen.text || ''}`
         if (recipe.requireDub && !dubConfirmed(ctx, describe)) return {type: 'fail', status: 'nodub', reason: 'file is not marked as Persian dub'}
+        // The same message often carries a direct download link too ("لینک دانلود مستقیم"). Players
+        // can use that without this server in the middle, so it wins; the file stays as fallback.
+        const sameLink = recipe.preferLink === false ? null : allLinks([chosen]).find((l) => isDirectVideoLink(l.url, recipe.linkPattern || DEFAULT_LINK_RE) && !isSubLabel(l.button?.text || ''))
         return {
             type: 'done',
             result: {
-                kind: 'file',
+                kind: sameLink ? 'url' : 'file',
+                ...(sameLink ? {url: sameLink.url} : {}),
                 bot: ctx.bot,
                 msgId: chosen.id,
                 fileName: chosen.media.fileName || null,

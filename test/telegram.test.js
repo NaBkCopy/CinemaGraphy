@@ -488,6 +488,7 @@ describe('@mobomoviesbot style (real replies + mock)', () => {
         const mock = createMockTelegram({mobo: true})
         const out = await run(mock, {type: 'movie', title: 'Inception', year: 2010})
         assert.equal(out.status, 'ok', out.reason)
+        // The 🔍 button already carries the typed text: it is used once, not doubled.
         assert.deepEqual(mock.actions.slice(0, 3).map((a) => `${a.type}:${a.text}`), ['send:Inception', 'inline:Inception', 'send:/start tt1375666'])
     })
     test('a slow reply is never confused with the previous search\'s reply', async () => {
@@ -498,5 +499,32 @@ describe('@mobomoviesbot style (real replies + mock)', () => {
         assert.equal(out.status, 'ok', out.reason)
         assert.match(out.result.fileName, /Breaking\.Bad\.S01E01/)
         assert.ok(mock.actions.some((a) => a.type === 'inline' && a.text === 'Breaking Bad'))
+    })
+})
+
+describe('direct link next to the file (for Nuvio audio mixing)', () => {
+    test('the direct link is returned to the player; the file is kept as fallback', async () => {
+        const mock = createMockTelegram({mobo: true, fileWithLink: true})
+        const out = await runFlow({transport: mock, recipe: recipe({imdbStart: '/start {imdb}'}), query: {type: 'movie', title: 'Inception', year: 2010, imdbId: 'tt1375666'}, pollMs: 20, pace: fastPacer().pace})
+        assert.equal(out.result.kind, 'url')
+        assert.equal(out.result.url, 'https://dl.example.com/v2/Inception.720p.Farsi.Dubbed(Mock).mkv')
+        assert.ok(out.result.msgId, 'file message kept')
+        assert.ok(out.result.size)
+        const plain = await runFlow({transport: createMockTelegram({mobo: true, fileWithLink: true}), recipe: recipe({imdbStart: '/start {imdb}', preferLink: false}), query: {type: 'movie', title: 'Inception', imdbId: 'tt1375666'}, pollMs: 20, pace: fastPacer().pace})
+        assert.equal(plain.result.kind, 'file')
+    })
+    test('stream points straight at the link while fresh, at the refreshing relay when old', async () => {
+        const mock = createMockTelegram({mobo: true, fileWithLink: true})
+        const idx = createTelegramIndexer({recipes: [recipe({imdbStart: '/start {imdb}'})], store: createStore(), getTransport: async () => mock, pacer: fastPacer(), waitMs: 4000, pollMs: 20, urlTtlMs: 200})
+        const q = {type: 'movie', title: 'Inception', year: 2010, imdbId: 'tt1375666'}
+        const [fresh] = await idx.findStreams(q, {baseUrl: 'https://me'})
+        assert.equal(fresh.url, 'https://dl.example.com/v2/Inception.720p.Farsi.Dubbed(Mock).mkv')
+        assert.ok(fresh.behaviorHints.videoSize)
+        await new Promise((r) => setTimeout(r, 250))
+        const [old] = await idx.findStreams(q, {baseUrl: 'https://me'})
+        assert.match(old.url, /^https:\/\/me\/tg\/v\//)
+        const target = await idx.resolve(old.url.split('/')[5])
+        assert.equal(target.kind, 'url')
+        assert.match(mock.actions.at(-1).text, /^\/start fileid_/, 'refreshed from the hand-off code')
     })
 })
