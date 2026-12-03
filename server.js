@@ -15,6 +15,7 @@ import {createWorkerHandler} from './cloudflare/worker.js'
 import f2relay from './api/f2relay.js'
 import f2mstream from './api/f2mstream.js'
 import {createTelegramFromEnv, handleTelegramRequest, parseStreamPath, telegramStreamsFor} from './telegram/http.js'
+import {createLinkChecker} from './lib/link-check.js'
 
 // Small in-memory stand-in for the Workers Cache API (caches.default), used for the 90 s stream cache.
 export function createMemoryCache({maxEntries = 2000} = {}) {
@@ -50,13 +51,21 @@ export function loadServerEnv(processEnv = process.env, wranglerPath = new URL('
     return env
 }
 
-/** Put the Telegram streams first in a /stream/ JSON response (dubbed, so they lead). */
-export async function mergeTelegramStreams(response, tgStreamsPromise) {
-    const extra = await tgStreamsPromise
-    if (!extra?.length || response.status !== 200) return response
+/**
+ * Finish a /stream/ JSON response: drop links that don't answer (when a checker is given), then
+ * put the Telegram streams first (dubbed, so they lead). The Telegram lookup has its own time
+ * limit (TG_STREAM_WAIT_MS); when it runs out the other streams are shown without it.
+ */
+export async function mergeTelegramStreams(response, tgStreamsPromise, {checker = null, localize} = {}) {
+    if (response.status !== 200) return response
     let data
     try { data = JSON.parse(await response.clone().text()) } catch { return response }
-    const streams = [...extra, ...(Array.isArray(data?.streams) ? data.streams : [])]
+    let rest = Array.isArray(data?.streams) ? data.streams : []
+    const checking = checker ? checker.filter(rest, {skip: (s) => /\/tg\/v\//.test(s.url), localize}).catch(() => rest) : Promise.resolve(rest)
+    const [extra, checked] = await Promise.all([Promise.resolve(tgStreamsPromise).catch(() => []), checking])
+    if (!extra?.length && checked.length === rest.length) return response
+    rest = checked
+    const streams = [...(extra || []), ...rest]
     const headers = new Headers(response.headers)
     headers.delete('content-length')
     headers.set('cache-control', 'no-store')
@@ -74,6 +83,12 @@ function publicBase(req, env) {
 export function createServer(env = loadServerEnv(), {telegram = createTelegramFromEnv(env), fetcher = fetch} = {}) {
     if (typeof globalThis.caches === 'undefined') globalThis.caches = {default: createMemoryCache()}
     const handler = createWorkerHandler()
+    // Dead-link filter for stream lists; LINK_CHECK=0 turns it off.
+    const checker = /^(0|false|off)$/i.test(String(env.LINK_CHECK || '')) ? null : createLinkChecker({
+        fetcher,
+        timeoutMs: Number(env.LINK_CHECK_TIMEOUT_MS) || 3000,
+    })
+    const localPort = Number(env.PORT) > 0 ? Number(env.PORT) : 7000
     return http.createServer(async (req, res) => {
         try {
             const base = publicBase(req, env)
@@ -86,8 +101,8 @@ export function createServer(env = loadServerEnv(), {telegram = createTelegramFr
             // Telegram indexer: video relay and health (only when TG_* settings are present).
             if (path.startsWith('/tg/') && await handleTelegramRequest(telegram, req, res)) return
             // Persian-dub streams found through Telegram bots, looked up next to the other sources.
-            const tgPath = telegram && req.method === 'GET' ? parseStreamPath(path.split('?')[0]) : null
-            const tgStreams = tgPath ? telegramStreamsFor(telegram, path.split('?')[0], base, env, fetcher).catch(() => []) : null
+            const streamPath = req.method === 'GET' ? parseStreamPath(path.split('?')[0]) : null
+            const tgStreams = streamPath && telegram ? telegramStreamsFor(telegram, path.split('?')[0], base, env, fetcher).catch(() => []) : null
 
             const headers = new Headers()
             for (const [k, v] of Object.entries(req.headers)) {
@@ -101,7 +116,11 @@ export function createServer(env = loadServerEnv(), {telegram = createTelegramFr
             res.on('close', () => { if (!res.writableFinished) controller.abort() })
             const request = new Request(`${base}${path}`, {method: req.method, headers, signal: controller.signal})
             let response = await handler(request, reqEnv)
-            if (tgStreams) response = await mergeTelegramStreams(response, tgStreams)
+            if (streamPath && (tgStreams || checker)) {
+                // Links that point back at this server (/nk/, /hp/, relays) are checked over loopback.
+                const localize = (u) => (u.startsWith(base) ? `http://127.0.0.1:${localPort}${u.slice(base.length)}` : u)
+                response = await mergeTelegramStreams(response, tgStreams || [], {checker, localize})
+            }
 
             res.statusCode = response.status
             response.headers.forEach((v, k) => {

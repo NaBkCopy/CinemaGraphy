@@ -64,7 +64,7 @@ export function createTelegramFromEnv(env = process.env, {log = jlog, transportF
         getTransport,
         log,
         pacer,
-        waitMs: Number(env.TG_STREAM_WAIT_MS) || 10_000,
+        waitMs: Number(env.TG_STREAM_WAIT_MS) || 12_000,
         urlTtlMs: (Number(env.TG_URL_TTL_MIN) || 180) * 60_000,
     })
     indexer.adminKey = String(env.TG_ADMIN_KEY || env.ADMIN_PASSWORD || '')
