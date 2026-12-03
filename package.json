@@ -14,7 +14,9 @@
     "worker:deploy": "wrangler deploy --secrets-file .dev.vars",
     "worker:check": "wrangler deploy --dry-run --secrets-file .dev.vars",
     "test": "node --test",
-    "check": "node --check index.js && node --check proxyServer.js"
+    "check": "node --check index.js && node --check proxyServer.js && node --check server.js",
+    "tg:login": "node --env-file-if-exists=.env ./scripts/tg-login.js",
+    "test-bot": "node --env-file-if-exists=.env ./scripts/tg-test-bot.js"
   },
   "keywords": [],
   "author": "",
@@ -28,6 +30,7 @@
     "cheerio": "^1.2.0",
     "cors": "^2.8.6",
     "express": "^5.2.1",
+    "teleproto": "^1.234.0",
     "winston": "^3.19.0"
   },
   "devDependencies": {

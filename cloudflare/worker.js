@@ -95,7 +95,8 @@ export function createWorkerManifest(env = {}) {
         contactEmail: 'thenerdcow@gmail.com',
         description: 'سینماگرافی — دانلود و تماشای فیلم و سریال از منابع ایرانی و بین‌المللی.',
         logo: 'https://raw.githubusercontent.com/TheNerdCow/CinemaGraphy/refs/heads/master/logo.png',
-        name: `${String(env.ADDON_LANG || 'fa').toLowerCase().startsWith('en') ? 'CinemaGraphy' : 'سینماگرافی'}${nameSuffix}${developmentSuffix}`,
+        // ADDON_NAME (server setting) replaces the built-in name, e.g. CopyStream on the Oracle server.
+        name: `${String(env.ADDON_NAME || '').trim() || (String(env.ADDON_LANG || 'fa').toLowerCase().startsWith('en') ? 'CinemaGraphy' : 'سینماگرافی')}${nameSuffix}${developmentSuffix}`,
         // Only list catalogs for providers that have a site address; others would always come back empty
         catalogs: CATALOGS.filter((cfg) => String(env[PROVIDER_KEY_TO_ENV[cfg.key]] || '').trim() || cfg.key === 'animex').flatMap((cfg) => {
             const types = cfg.catalogType === 'tv' ? ['tv'] : ['movie', 'series']

@@ -1,0 +1,20 @@
+[Unit]
+Description=CinemaGraphy Stremio/Nuvio addon
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=cinemagraphy
+WorkingDirectory=/opt/cinemagraphy
+EnvironmentFile=/etc/cinemagraphy.env
+Environment=NODE_ENV=production
+ExecStart=/usr/bin/node server.js
+Restart=always
+RestartSec=3
+LimitNOFILE=65536
+NoNewPrivileges=true
+ProtectSystem=full
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

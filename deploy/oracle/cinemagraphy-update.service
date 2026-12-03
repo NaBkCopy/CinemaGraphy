@@ -1,0 +1,6 @@
+[Unit]
+Description=Update CinemaGraphy from GitHub
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/cinemagraphy-update
