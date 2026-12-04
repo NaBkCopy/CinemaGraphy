@@ -5,6 +5,7 @@ import os from 'node:os'
 import {spawnSync} from 'node:child_process'
 import path from 'node:path'
 import test from 'node:test'
+import {fileURLToPath} from 'node:url'
 
 import {createMediaProbe, matchCode, parseMatroska, roundFps} from '../lib/media-probe.js'
 import {addDubSubtitles, mergeTelegramStreams, parseSubtitlePath} from '../server.js'
@@ -248,7 +249,7 @@ test('broken or hostile headers never freeze the server (fuzz, in a child proces
     const script = `
         import fs from 'node:fs'
         import {parseMatroska, parseCues, parseBlockAt} from ${JSON.stringify(new URL('../lib/media-probe.js', import.meta.url).href)}
-        const head = fs.readFileSync(${JSON.stringify(new URL('softsub.mkv', FIX).pathname)})
+        const head = fs.readFileSync(${JSON.stringify(fileURLToPath(new URL('softsub.mkv', FIX)))})
         let seed = 7
         const rnd = () => (seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31
         // A TimestampScale that claims to be 2^56 bytes long.
@@ -464,3 +465,15 @@ test('a Telegram file is read once, even after its direct link expires', async (
     assert.deepEqual(urls, ['https://bot.example/dl/abc?token=1'])
     assert.match(out[0].title, /DD\+ 5\.1/)
 })
+
+test('the codec read from the header replaces the file-name guess, so audio format shows once', () => withFixtures(async (base, dir) => {
+    const probe = createMediaProbe({dir})
+    const out = await probe.enrich([
+        {title: '🎬 Source: X\n🔊 Audio format: AAC 2.0\n💾 Size: 1 GB', url: `${base}/dub.mkv`},
+        {title: 'no header\n🔊 Audio format: DD+ 5.1', url: `${base}/missing.mkv`},
+    ], {budgetMs: 3000})
+    assert.doesNotMatch(out[0].title, /Audio format/)
+    assert.match(out[0].title, /DD\+ 5\.1/)
+    assert.match(out[0].title, /💾 Size: 1 GB/)
+    assert.match(out[1].title, /🔊 Audio format: DD\+ 5\.1/) // nothing read: the guess stays
+}))
