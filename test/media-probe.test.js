@@ -9,6 +9,7 @@ import {fileURLToPath} from 'node:url'
 
 import {createMediaProbe, matchCode, parseMatroska, roundFps} from '../lib/media-probe.js'
 import {addDubSubtitles, mergeTelegramStreams, parseSubtitlePath} from '../server.js'
+import {createLinkChecker} from '../lib/link-check.js'
 
 // ---- a tiny Matroska writer ----
 function vintSize(n) {
@@ -420,7 +421,8 @@ test('a slow site cannot hold the one-at-a-time subtitle queue for long', () => 
 }, {delayMs: 250, delayFrom: 2})) // the two header reads are fast, every later read takes 250 ms
 
 test('stream lists: the file-info wait runs next to the link check, and caching is kept when nothing is pending', () => withFixtures(async (base, dir) => {
-    const slowChecker = {filter: async (streams) => { await new Promise((r) => setTimeout(r, 1000)); return streams }}
+    // This link answers at once (header read starts), but the whole check takes 1 s.
+    const slowChecker = {filter: async (streams, {onVerdict} = {}) => { streams.forEach((s) => onVerdict?.(s, true)); await new Promise((r) => setTimeout(r, 1000)); return streams }}
     const body = JSON.stringify({streams: [{title: 'a', url: `${base}/dub.mkv`}]})
     const resp = () => new Response(body, {status: 200, headers: {'cache-control': 'public, max-age=90, s-maxage=90'}})
     const probe = createMediaProbe({dir})
@@ -476,4 +478,17 @@ test('the codec read from the header replaces the file-name guess, so audio form
     assert.match(out[0].title, /DD\+ 5\.1/)
     assert.match(out[0].title, /💾 Size: 1 GB/)
     assert.match(out[1].title, /🔊 Audio format: DD\+ 5\.1/) // nothing read: the guess stays
+}))
+
+test('a link the dead-link check hides is never read for file info', () => withFixtures(async (base, dir) => {
+    const probeCalls = []
+    const probe = createMediaProbe({dir, fetcher: (u, init) => { probeCalls.push(String(u)); return fetch(u, init) }})
+    const checker = createLinkChecker({timeoutMs: 2000, minBytes: 1})
+    const body = JSON.stringify({streams: [{title: 'dub', url: `${base}/dub.mkv`}, {title: 'gone', url: `${base}/gone.mkv`}]})
+    const out = await mergeTelegramStreams(new Response(body, {status: 200}), [], {probe, checker, probeWaitMs: 2000})
+    const streams = (await out.json()).streams
+    assert.deepEqual(streams.map((s) => s.title.split('\n')[0]), ['dub'])
+    assert.match(streams[0].title, /🔗CS-/)
+    assert.ok(probeCalls.some((u) => u.endsWith('/dub.mkv')))
+    assert.ok(!probeCalls.some((u) => u.endsWith('/gone.mkv')), probeCalls.join(' '))
 }))

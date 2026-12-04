@@ -63,16 +63,19 @@ export async function mergeTelegramStreams(response, tgStreamsPromise, {checker 
     let data
     try { data = JSON.parse(await response.clone().text()) } catch { return response }
     let rest = Array.isArray(data?.streams) ? data.streams : []
-    // Start the header reads now, next to the link check (Telegram's as soon as they arrive); the
-    // wait for them below counts from here, so it overlaps the link check instead of adding to it.
+    // Start the header reads early (Telegram's as soon as they arrive, a site link as soon as the
+    // link check says it answers, so hidden dead links are never read); the wait for them below
+    // counts from here, so it overlaps the link check instead of adding to it.
     const probeStart = Date.now()
+    const warm = (list) => probe && list?.length && probe.enrich(list, {localize, budgetMs: 0}).catch(() => {})
     if (probe) {
-        probe.enrich(rest, {localize, budgetMs: 0}).catch(() => {})
-        Promise.resolve(tgStreamsPromise).then((tg) => tg?.length && probe.enrich(tg, {localize, budgetMs: 0})).catch(() => {})
+        Promise.resolve(tgStreamsPromise).then(warm).catch(() => {})
+        if (!checker) warm(rest)
     }
     const dropped = []
     const onDrop = (st, why) => { let host = ''; try { host = new URL(st.url).host } catch { /* */ } dropped.push(`${host}: ${why}`) }
-    const checking = checker ? checker.filter(rest, {skip: (s) => /\/tg\/v\//.test(s.url), localize, onDrop}).catch(() => rest) : Promise.resolve(rest)
+    const onVerdict = (st, ok) => { if (ok) warm([st]) }
+    const checking = checker ? checker.filter(rest, {skip: (s) => /\/tg\/v\//.test(s.url), localize, onDrop, onVerdict}).catch(() => rest) : Promise.resolve(rest)
     const [extra, checked] = await Promise.all([Promise.resolve(tgStreamsPromise).catch(() => []), checking])
     if (dropped.length) console.log(JSON.stringify({level: 'info', message: 'dead links hidden', total: rest.length, hidden: dropped.length, why: dropped.slice(0, 20)}))
     if (!extra?.length && checked.length === rest.length && !probe) return response

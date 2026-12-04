@@ -178,3 +178,13 @@ test('403/503 with an HTML error page are hidden, a bare 403 is kept', async () 
     assert.equal(why['https://geo.example/a.mkv'], 'http 503 error page')
     assert.equal(why['https://nginx.example/a.mkv'], 'http 403 error page')
 })
+
+test('onVerdict reports each link as its answer comes in', async () => {
+    const fetcher = async (u) => (String(u).includes('dead')
+        ? new Response('no', {status: 404})
+        : new Response(new Uint8Array(1), {status: 206, headers: {'content-type': 'video/mp4', 'content-range': 'bytes 0-0/9999999'}}))
+    const seen = []
+    const kept = await createLinkChecker({fetcher}).filter([{url: 'https://a.example/ok.mp4'}, {url: 'https://b.example/dead.mp4'}], {onVerdict: (s, ok) => seen.push([s.url, ok])})
+    assert.deepEqual(kept.map((s) => s.url), ['https://a.example/ok.mp4'])
+    assert.deepEqual(seen.sort(), [['https://a.example/ok.mp4', true], ['https://b.example/dead.mp4', false]])
+})
