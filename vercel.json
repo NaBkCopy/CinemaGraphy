@@ -29,6 +29,9 @@
     }
   ],
   "functions": {
+    "api/headread.js": {
+      "maxDuration": 15
+    },
     "api/f2mstream.js": {
       "maxDuration": 300
     },

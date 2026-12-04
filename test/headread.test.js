@@ -20,5 +20,13 @@ test('Range relay function: only small ranges of media files on public https hos
     assert.equal(ok.status, 206)
     assert.equal(ok.body.length, 100)
     assert.equal((await run('https://a.example/x.mkv', '', file())).status, 416)
-    assert.equal((await run('https://a.example/page', 'bytes=0-99', new Response('<html>', {status: 200, headers: {'content-type': 'text/html'}}))).status, 415)
+    assert.equal((await run('https://a.example/page.mkv', 'bytes=0-99', new Response('<html>', {status: 200, headers: {'content-type': 'text/html'}}))).status, 415)
+    assert.equal((await run('https://a.example/page.html', 'bytes=0-99', file())).status, 400, 'media files only')
+    const hops = []
+    const real = globalThis.fetch
+    globalThis.fetch = async (u) => { hops.push(String(u)); return hops.length === 1 ? new Response(null, {status: 302, headers: {location: 'https://169.254.169.254/latest'}}) : file() }
+    const res = {statusCode: 0, setHeader() {}, write() {}, end() {}}
+    try { await handler({method: 'GET', url: `/api/headread?url=${encodeURIComponent('https://a.example/x.mkv')}`, headers: {range: 'bytes=0-9'}}, res) } finally { globalThis.fetch = real }
+    assert.equal(res.statusCode, 502, 'a redirect into a private network is refused')
+    assert.equal(hops.length, 1)
 })
