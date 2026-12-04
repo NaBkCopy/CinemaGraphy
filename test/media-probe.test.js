@@ -451,3 +451,16 @@ test('stored subtitles and lookup tables are capped', () => withFiles({
     assert.deepEqual(probe.subtitlesFor('tt6').map((s) => s.id), [`copystream:${b}`])
     assert.ok(probe.stats().codes <= 3)
 }))
+
+test('a Telegram file is read once, even after its direct link expires', async () => {
+    const {setMediaSeed} = await import('../lib/media-probe.js')
+    const urls = []
+    const probe = createMediaProbe({fetcher: async (u) => { urls.push(String(u)); return new Response(fixture('dub.mkv'), {status: 206, headers: {'content-range': `bytes 0-${fixture('dub.mkv').length - 1}/${fixture('dub.mkv').length}`}}) }})
+    const seed = {fileName: 'Inception.Dub.mkv', size: fixture('dub.mkv').length, durationSec: 10, mimeType: 'video/x-matroska'}
+    const relay = 'http://127.0.0.1:7000/tg/v/AAAAAAAAAAAAAAAAAAAAAAAA/Inception.Dub.mkv'
+    await probe.enrich([setMediaSeed({title: 'tg', url: relay}, {...seed, probeUrl: 'https://bot.example/dl/abc?token=1'})], {budgetMs: 1000})
+    // hours later the direct link is stale, so the seed points at the relay
+    const out = await probe.enrich([setMediaSeed({title: 'tg', url: relay}, {...seed, probeUrl: relay})], {budgetMs: 1000})
+    assert.deepEqual(urls, ['https://bot.example/dl/abc?token=1'])
+    assert.match(out[0].title, /DD\+ 5\.1/)
+})
