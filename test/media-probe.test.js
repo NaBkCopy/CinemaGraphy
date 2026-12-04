@@ -43,13 +43,17 @@ function buildMkv({subs = null, durationMs = 5_400_000, audioCodec = 'A_EAC3', c
     const seekHeadSize = 40
     const headerLen = () => seekHeadSize + info.length + tracksEl.length
     for (const [i, line] of (subs || []).entries()) {
-        const filler = el(0xA3, Buffer.concat([Buffer.from([0x81, 0, 0, 0x80]), Buffer.alloc(20_000, i)]))
+        // video block; the first one plays at 0 (relative time -line.at in a cluster starting at line.at)
+        const rel = Buffer.alloc(2); rel.writeInt16BE(i === 0 ? -line.at : 0)
+        const filler = el(0xA3, Buffer.concat([Buffer.from([0x81]), rel, Buffer.from([0x80]), Buffer.alloc(20_000, i)]))
         const block = el(0xA0, el(0xA1, Buffer.concat([Buffer.from([0x83, 0, 0, 0]), Buffer.from(line.text)])), uint(0x9B, line.dur, 2))
         const ts = uint(0xE7, line.at)
         const clusterData = Buffer.concat([ts, filler, block])
         const cluster = Buffer.concat([idBuf(0x1F43B675), vintSize(clusterData.length), clusterData])
         const clusterHeaderLen = cluster.length - clusterData.length
-        cuePoints.push(el(0xBB, uint(0xB3, line.at), el(0xB7, uint(0xF7, 3, 1), uint(0xF1, 0), uint(0xF0, clusterHeaderLen + ts.length + filler.length))))
+        // CueRelativePosition counts from the start of the cluster's data (after its ID and size)
+        void clusterHeaderLen
+        cuePoints.push(el(0xBB, uint(0xB3, line.at), el(0xB7, uint(0xF7, 3, 1), uint(0xF1, 0), uint(0xF0, ts.length + filler.length))))
         clusters.push({cluster, at: offset})
         offset += cluster.length
     }
@@ -261,4 +265,27 @@ test('broken or hostile headers never freeze the server (fuzz, in a child proces
     const r = spawnSync(process.execPath, ['--input-type=module', '-e', script], {timeout: 20_000, encoding: 'utf8'})
     assert.equal(r.signal, null, 'parser hung')
     assert.match(r.stdout, /done/)
+})
+
+test('extracts the Persian track from ffmpeg-made SoftSub files (SRT and ASS), reading only small pieces', async () => {
+    for (const soft of ['softsub.mkv', 'softsub-ass.mkv']) {
+        await withFixtures(async (base, dir, sent) => {
+            const probe = createMediaProbe({dir})
+            const out = await probe.enrich([
+                {title: 'دوبله فارسی', url: `${base}/dub.mkv`},
+                {title: 'زیرنویس فارسی', url: `${base}/${soft}`},
+            ], {titleId: 'tt7', budgetMs: 3000})
+            await probe.idle()
+            const code = out[0].behaviorHints.copystream.code
+            const srt = String(probe.readSubtitle(code) || '')
+            assert.equal((srt.match(/-->/g) || []).length, 6, `${soft}: ${srt}`)
+            // The source .srt's times, measured from the first video frame. softsub-ass.mkv is a
+            // remux whose video starts at 128 ms (ffprobe), so its raw times are 128 ms later.
+            assert.match(srt, /^1\n00:00:00,500 --> 00:00:01,500\nسلام دنیا\n/)
+            assert.match(srt, /00:00:02,000 --> 00:00:03,200\nخط دوم\nبا دو سطر\n/)
+            assert.match(srt, /00:00:08,500 --> 00:00:09,500\nپایان/)
+            const extraction = sent.bytes - fixture('dub.mkv').length - fixture(soft).length // after the two header reads
+            assert.ok(extraction < 6 * 4096 + 1024, `extraction read ${extraction} bytes`) // ~4 KB per line
+        })
+    }
 })
