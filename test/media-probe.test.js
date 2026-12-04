@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import http from 'node:http'
 import os from 'node:os'
+import {spawnSync} from 'node:child_process'
 import path from 'node:path'
 import test from 'node:test'
 
@@ -235,3 +236,29 @@ test('header facts of ffmpeg-made files match ffprobe', () => withFixtures(async
     const mp4 = (await probe.probe(`${base}/end.mp4`)).info // index (moov) after the media
     assert.deepEqual([mp4.container, mp4.video.fps, mp4.audio[0].codec, mp4.audio[0].channels, Math.round(mp4.durationSec)], ['mp4', 25, 'DD+', 6, 10])
 }))
+
+test('broken or hostile headers never freeze the server (fuzz, in a child process with a time limit)', () => {
+    // One corrupted size field used to make a number read loop ~2^56 times on the main thread.
+    const script = `
+        import fs from 'node:fs'
+        import {parseMatroska, parseCues, parseBlockAt} from ${JSON.stringify(new URL('../lib/media-probe.js', import.meta.url).href)}
+        const head = fs.readFileSync(${JSON.stringify(new URL('softsub.mkv', FIX).pathname)})
+        let seed = 7
+        const rnd = () => (seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31
+        // A TimestampScale that claims to be 2^56 bytes long.
+        const i = head.indexOf(Buffer.from([0x2A, 0xD7, 0xB1]))
+        const huge = Buffer.concat([head.subarray(0, i + 3), Buffer.from([0x01, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]), head.subarray(i + 4)])
+        try { parseMatroska(huge) } catch {}
+        for (let n = 0; n < head.length; n += 3) { try { parseMatroska(head.subarray(0, n)) } catch {} }
+        for (let i = 0; i < 3000; i++) {
+            const b = Buffer.from(head)
+            for (let k = 0; k < 1 + (i % 40); k++) b[Math.floor(rnd() * b.length)] = Math.floor(rnd() * 256)
+            try { parseMatroska(b) } catch {}
+            try { parseCues(b.subarray(6285), 3) } catch {}
+            try { parseBlockAt(b.subarray(Math.floor(rnd() * b.length))) } catch {}
+        }
+        console.log('done')`
+    const r = spawnSync(process.execPath, ['--input-type=module', '-e', script], {timeout: 20_000, encoding: 'utf8'})
+    assert.equal(r.signal, null, 'parser hung')
+    assert.match(r.stdout, /done/)
+})
