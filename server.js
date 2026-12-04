@@ -63,8 +63,13 @@ export async function mergeTelegramStreams(response, tgStreamsPromise, {checker 
     let data
     try { data = JSON.parse(await response.clone().text()) } catch { return response }
     let rest = Array.isArray(data?.streams) ? data.streams : []
-    // Start the header reads now, next to the link check; their results are used below.
-    if (probe) probe.enrich(rest, {localize, budgetMs: 0}).catch(() => {})
+    // Start the header reads now, next to the link check (Telegram's as soon as they arrive); the
+    // wait for them below counts from here, so it overlaps the link check instead of adding to it.
+    const probeStart = Date.now()
+    if (probe) {
+        probe.enrich(rest, {localize, budgetMs: 0}).catch(() => {})
+        Promise.resolve(tgStreamsPromise).then((tg) => tg?.length && probe.enrich(tg, {localize, budgetMs: 0})).catch(() => {})
+    }
     const dropped = []
     const onDrop = (st, why) => { let host = ''; try { host = new URL(st.url).host } catch { /* */ } dropped.push(`${host}: ${why}`) }
     const checking = checker ? checker.filter(rest, {skip: (s) => /\/tg\/v\//.test(s.url), localize, onDrop}).catch(() => rest) : Promise.resolve(rest)
@@ -73,12 +78,15 @@ export async function mergeTelegramStreams(response, tgStreamsPromise, {checker 
     if (!extra?.length && checked.length === rest.length && !probe) return response
     rest = checked
     let streams = [...(extra || []), ...rest]
+    const report = {complete: true}
     if (probe) {
-        try { streams = await probe.enrich(streams, {titleId, localize, budgetMs: probeWaitMs}) } catch { /* keep the plain list */ }
+        try { streams = await probe.enrich(streams, {titleId, localize, budgetMs: Math.max(0, probeWaitMs - (Date.now() - probeStart)), report}) } catch { /* keep the plain list */ }
     }
     const headers = new Headers(response.headers)
     headers.delete('content-length')
-    headers.set('cache-control', 'no-store')
+    // Keep the list's own caching unless it holds per-request parts (Telegram, hidden dead
+    // links) or file info that is still being read.
+    if (extra?.length || dropped.length || !report.complete) headers.set('cache-control', 'no-store')
     return new Response(JSON.stringify({...data, streams}), {status: 200, headers})
 }
 

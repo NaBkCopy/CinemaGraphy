@@ -417,3 +417,17 @@ test('a slow site cannot hold the one-at-a-time subtitle queue for long', () => 
     assert.ok(Date.now() - t0 < 1500, `queue held ${Date.now() - t0} ms`)
     assert.equal(probe.readSubtitle(out[0].behaviorHints.copystream.code), null)
 }, {delayMs: 250, delayFrom: 2})) // the two header reads are fast, every later read takes 250 ms
+
+test('stream lists: the file-info wait runs next to the link check, and caching is kept when nothing is pending', () => withFixtures(async (base, dir) => {
+    const slowChecker = {filter: async (streams) => { await new Promise((r) => setTimeout(r, 1000)); return streams }}
+    const body = JSON.stringify({streams: [{title: 'a', url: `${base}/dub.mkv`}]})
+    const resp = () => new Response(body, {status: 200, headers: {'cache-control': 'public, max-age=90, s-maxage=90'}})
+    const probe = createMediaProbe({dir})
+    const t0 = Date.now()
+    const first = await mergeTelegramStreams(resp(), [], {probe, checker: slowChecker, probeWaitMs: 1500})
+    assert.ok(Date.now() - t0 < 1900, `took ${Date.now() - t0} ms (link check 1000 + wait 1500 would be 2500)`)
+    void first
+    const again = await mergeTelegramStreams(resp(), [], {probe, probeWaitMs: 1500})
+    assert.equal(again.headers.get('cache-control'), 'public, max-age=90, s-maxage=90')
+    assert.match((await again.json()).streams[0].title, /🔗CS-/)
+}, {delayMs: 2500})) // header reads take 2.5 s
