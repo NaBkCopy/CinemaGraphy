@@ -208,11 +208,13 @@ test('server helpers: subtitle path parsing, merging, and enrichment in the stre
 // ---- real files made with ffmpeg (test/fixtures/media), checked against ffprobe ----
 const FIX = new URL('./fixtures/media/', import.meta.url)
 const fixture = (name) => fs.readFileSync(new URL(name, FIX))
-async function withFixtures(fn, {ignoreRange = false} = {}) {
+async function withFixtures(fn, {ignoreRange = false, delayMs = 0, delayFrom = 0} = {}) {
     const files = {}
     for (const f of ['dub.mkv', 'softsub.mkv', 'softsub-ass.mkv', 'end.mp4']) files[`/${f}`] = fixture(f)
     const sent = {bytes: 0}
-    const server = http.createServer((req, res) => {
+    let n = 0
+    const server = http.createServer(async (req, res) => {
+        if (delayMs && ++n > delayFrom) await new Promise((r) => setTimeout(r, delayMs))
         const body = files[req.url.split('?')[0]]
         if (!body) { res.writeHead(404); return res.end() }
         const m = String(req.headers.range || '').match(/bytes=(\d+)-(\d+)/)
@@ -406,3 +408,12 @@ test('a compressed subtitle line cannot blow up memory', async () => {
     const bomb = zlib.deflateSync(Buffer.alloc(64 << 20)) // ~64 KB that inflates to 64 MB
     assert.throws(() => decompress(bomb, {algo: 0}))
 })
+
+test('a slow site cannot hold the one-at-a-time subtitle queue for long', () => withFixtures(async (base, dir) => {
+    const probe = createMediaProbe({dir, extractTimeoutMs: 300})
+    const out = await probe.enrich([{title: 'دوبله', url: `${base}/dub.mkv`}, {title: 'زیرنویس', url: `${base}/softsub.mkv`}], {budgetMs: 3000})
+    const t0 = Date.now()
+    await probe.idle()
+    assert.ok(Date.now() - t0 < 1500, `queue held ${Date.now() - t0} ms`)
+    assert.equal(probe.readSubtitle(out[0].behaviorHints.copystream.code), null)
+}, {delayMs: 250, delayFrom: 2})) // the two header reads are fast, every later read takes 250 ms
