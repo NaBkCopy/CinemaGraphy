@@ -385,3 +385,16 @@ test('file names with & or + still find their subtitle', () => {
     assert.equal(parseSubtitlePath('/subtitles/movie/tt1/filename=Movie+Dub.mkv&videoSize=99.json').extra.filename, 'Movie+Dub.mkv')
     assert.equal(parseSubtitlePath('/subtitles/movie/tt1/videoHash=ab&videoSize=5&filename=%D9%81%DB%8C%D9%84%D9%85.mkv.json').extra.filename, 'فیلم.mkv')
 })
+
+test('English labels: the SoftSub copy is recognised from "Subtitles: Persian"', () => withFiles({
+    '/m1.mkv': fixture('dub.mkv'),
+    '/m2.mkv': fixture('softsub.mkv'),
+}, async (base, dir) => {
+    const probe = createMediaProbe({dir})
+    const out = await probe.enrich([
+        {title: '🗣️ Audio: Persian dub', url: `${base}/m1.mkv`},
+        {title: '💬 Subtitles: Persian', url: `${base}/m2.mkv`},
+    ], {titleId: 'tt5', budgetMs: 3000})
+    await probe.idle()
+    assert.ok(probe.readSubtitle(out[0].behaviorHints.copystream.code))
+}))
