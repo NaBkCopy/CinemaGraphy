@@ -398,3 +398,11 @@ test('English labels: the SoftSub copy is recognised from "Subtitles: Persian"',
     await probe.idle()
     assert.ok(probe.readSubtitle(out[0].behaviorHints.copystream.code))
 }))
+
+test('a compressed subtitle line cannot blow up memory', async () => {
+    const {decompress} = await import('../lib/media-probe.js')
+    const zlib = await import('node:zlib')
+    assert.equal(String(decompress(zlib.deflateSync(Buffer.from('سلام')), {algo: 0})), 'سلام')
+    const bomb = zlib.deflateSync(Buffer.alloc(64 << 20)) // ~64 KB that inflates to 64 MB
+    assert.throws(() => decompress(bomb, {algo: 0}))
+})
