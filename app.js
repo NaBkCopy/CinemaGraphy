@@ -123,7 +123,8 @@ export function createManifest(env = process.env) {
             name: 'meta',
             types: ['series', 'movie', 'tv'],
             idPrefixes: [
-                ADDON_PREFIX, 'tt', 'tmdb:', 'tmdb', 'kitsu:',
+                // No 'tt': IMDb titles keep Cinemeta's own metadata.
+                ADDON_PREFIX, 'tmdb:', 'tmdb', 'kitsu:',
                 ...(iptvEnabled ? ['iptv:'] : []),
                 ...(namakadeEnabled ? [NAMAKADE_PREFIX] : []),
                 ...(isFarsiplexEnabled(env) ? [FARSIPLEX_PREFIX] : []),

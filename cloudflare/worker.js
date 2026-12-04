@@ -109,7 +109,8 @@ export function createWorkerManifest(env = {}) {
         }),
         resources: [
             'catalog',
-            {name: 'meta', types: ['series', 'movie', 'tv'], idPrefixes: [ADDON_PREFIX, 'tt', 'tmdb:', 'kitsu:', FARSIPLEX_PREFIX, NAMAKADE_PREFIX, CARTOONFLIX_PREFIX, PERSIANHIVE_PREFIX]},
+            // No 'tt' here: IMDb titles keep Cinemeta's own metadata (English episode names).
+            {name: 'meta', types: ['series', 'movie', 'tv'], idPrefixes: [ADDON_PREFIX, 'tmdb:', 'kitsu:', FARSIPLEX_PREFIX, NAMAKADE_PREFIX, CARTOONFLIX_PREFIX, PERSIANHIVE_PREFIX]},
             {name: 'stream', types: ['series', 'movie', 'tv'], idPrefixes: [ADDON_PREFIX, 'tt', 'kitsu:', 'tmdb:', FARSIPLEX_PREFIX, NAMAKADE_PREFIX, CARTOONFLIX_PREFIX, PERSIANHIVE_PREFIX]},
             {name: 'subtitles', types: ['series', 'movie'], idPrefixes: [ADDON_PREFIX, 'tt', 'kitsu:', 'tmdb:', FARSIPLEX_PREFIX]},
         ],
@@ -444,29 +445,12 @@ async function metaResponse(route, providers, services, env, requestUrl, logger,
             }
         }
 
-        if (route.id.startsWith('tt') && env.TMDB_API_KEY) {
-            const tmdbMeta = await getTMDBMetaFa(route.type, route.id, httpClient, env.TMDB_API_KEY, logger)
-            if (tmdbMeta) {
-                if (route.type === 'series') {
-                    try {
-                        const cin = await services.getCinemeta(route.type, route.id)
-                        if (Array.isArray(cin?.meta?.videos) && cin.meta.videos.length) {
-                            tmdbMeta.videos = cin.meta.videos
-                            let enriched = await enrichMetaWithFaTmdb(tmdbMeta, route.type, httpClient, env.TMDB_API_KEY, logger, route.id) || tmdbMeta
-                            enriched = rewriteEpisodeIdsToImdb(enriched, route.id)
-                            return json({meta: enriched})
-                        }
-                    } catch {}
-                }
-                return json({meta: tmdbMeta})
-            }
+        // IMDb ids belong to Cinemeta. The manifest no longer claims them, but older installs may
+        // still ask: hand back Cinemeta's meta untouched so episode names stay as Cinemeta has them.
+        if (route.id.startsWith('tt')) {
             try {
                 const cin = await services.getCinemeta(route.type, route.id)
-                if (cin?.meta) {
-                    let enriched = await enrichMetaWithFaTmdb(cin.meta, route.type, httpClient, env.TMDB_API_KEY, logger, route.id) || cin.meta
-                    enriched = rewriteEpisodeIdsToImdb(enriched, route.id)
-                    return json({meta: enriched})
-                }
+                if (cin?.meta) return json({meta: cin.meta})
             } catch {}
             return json({})
         }
