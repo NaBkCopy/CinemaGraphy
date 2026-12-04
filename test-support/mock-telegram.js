@@ -32,6 +32,7 @@ export function createMockTelegram({
     mobo = false,
     fileWithLink = false, // file message also carries a "direct download" URL button (like @Dl1mobobot) // behave like @MoboMoviesBot: inline search, /start tt..., info card, dub/sub, quality hand-off
     fileBytes = Buffer.from('0123456789abcdefghijklmnopqrstuvwxyz'.repeat(100)),
+    unnamedFiles = false, // files sent without a file name (Telegram allows that)
 } = {}) {
     let nextId = 100
     const chats = new Map() // bot -> messages (oldest first)
@@ -149,7 +150,7 @@ export function createMockTelegram({
             : `${item.title.replace(/\W+/g, '.')}.${item.quality}p.Farsi.Dubbed.mkv`
         if (fileAsLink) return post(fileBot, {text: `✅ لینک دانلود:\nhttps://dl.example.com/files/${name}`, links: [`https://dl.example.com/files/${name}`]})
         const buttons = fileWithLink ? [[link('📢 کانال', 'https://t.me/MockChannel')], [link('🔗 لینک دانلود مستقیم 🔗', `https://dl.example.com/v2/${name.replace('.mkv', '(Mock).mkv')}`)]] : []
-        return post(fileBot, {text: `${name}\n🎙 دوبله فارسی\n⚠️ این فایل تا ۱۰ دقیقه دیگر حذف می‌شود`, buttons, media: {fileName: name, size: fileBytes.length, mimeType: 'video/x-matroska', video: true}})
+        return post(fileBot, {text: `${name}\n🎙 دوبله فارسی\n⚠️ این فایل تا ۱۰ دقیقه دیگر حذف می‌شود`, buttons, media: {fileName: unnamedFiles ? null : name, size: fileBytes.length, mimeType: 'video/x-matroska', video: true}})
     }
 
     function onFileText(text) {

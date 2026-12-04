@@ -126,7 +126,7 @@ export function createTelegramIndexer({
         // read goes to the direct link when there is one (no Telegram traffic at all), else once
         // through the relay, which then never refreshes an old link just for that read.
         const seed = {
-            fileName: r.fileName || null,
+            fileName: fileName, // the relay's name, also when Telegram gave none: one match code for both links
             size: Number(r.size) || 0,
             durationSec: Number(r.duration) || 0,
             mimeType: r.mimeType || '',
