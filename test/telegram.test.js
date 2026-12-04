@@ -311,6 +311,26 @@ describe('indexer: cache, retry, relay', () => {
         assert.deepEqual(mock.actions.slice(before).map((a) => a.type), ['send'])
         assert.match(mock.actions.at(-1).text, /^\/start /)
     })
+    test('file-info reads never make the bot refresh a link; viewers still get the refresh', async () => {
+        const mock = createMockTelegram()
+        const idx = makeIndexer(mock, {file: tmp()})
+        const [stream] = await idx.findStreams({type: 'movie', title: 'Inception', year: 2010}, {baseUrl: 'https://x'})
+        const id = stream.url.split('/')[5]
+        mock.deleteMessage('MockFileBot', mock.chats.get('MockFileBot').at(-1).id)
+        const before = mock.actions.length
+        assert.equal(await idx.resolve(id, {refresh: false}), null)
+        assert.equal(mock.actions.length, before, 'no message to the bot')
+        assert.equal((await idx.resolve(id)).kind, 'file')
+    })
+    test('streams carry what the index knows about the file, hidden from apps', async () => {
+        const idx = makeIndexer(createMockTelegram())
+        const [stream] = await idx.findStreams({type: 'movie', title: 'Inception', year: 2010}, {baseUrl: 'https://x'})
+        const seed = stream[Symbol.for('copystream.mediaSeed')]
+        assert.equal(seed.probeUrl, stream.url)
+        assert.ok(seed.size > 0)
+        assert.ok(!JSON.stringify(stream).includes('probeUrl'))
+        assert.ok(!Object.keys(stream).some((k) => k.includes('seed')))
+    })
     test('relay HTTP: byte ranges are served from the Telegram file', async () => {
         const mock = createMockTelegram()
         const idx = makeIndexer(mock)

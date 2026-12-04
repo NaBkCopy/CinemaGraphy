@@ -300,3 +300,56 @@ test('a server that ignores Range is never downloaded in full', () => withFixtur
     assert.ok(sent.bytes <= 2 * size, `sent ${sent.bytes}`)
     // ...and the first read already stops after headerBytes (the socket may hold a little more)
 }, {ignoreRange: true}))
+
+test('Telegram streams: index info shows at once, the header read uses the direct link, the audio-source link stays plain', async () => {
+    const {setMediaSeed} = await import('../lib/media-probe.js')
+    await withFixtures(async (base, dir) => {
+        const hits = []
+        const fetcher = (u, init) => { hits.push({url: String(u), probe: init.headers['x-copystream-probe']}); return fetch(u, init) }
+        const probe = createMediaProbe({dir, fetcher})
+        const seed = {fileName: 'Inception.2010.Dubbed.mkv', size: 46_000, durationSec: 8888, mimeType: 'video/x-matroska', probeUrl: `${base}/dub.mkv`}
+        const relay = setMediaSeed({title: 'Telegram دوبله', url: 'http://127.0.0.1:1/tg/v/AAAAAAAAAAAAAAAAAAAAAAAA/x.mkv', behaviorHints: {filename: 'Inception.2010.Dubbed.mkv', videoSize: 46_000}}, seed)
+        const direct = setMediaSeed({title: 'Telegram دوبله\n🎧 Direct link (use as audio source)', url: `${base}/dub.mkv`}, {...seed, plain: true})
+        // nothing read yet: label from the index only, no "Subs: none" guess
+        const quick = await probe.enrich([relay, direct], {titleId: 'tt8', budgetMs: 0})
+        assert.match(quick[0].title, /\n🎬 Video \+ audio · 2h28m · 🔗CS-[0-9a-z]{6}$/)
+        assert.equal(quick[0].behaviorHints.copystream.partial, true)
+        await new Promise((r) => setTimeout(r, 300))
+        const out = await probe.enrich([relay, direct], {titleId: 'tt8', budgetMs: 1000})
+        assert.match(out[0].title, /DD\+ 5\.1 · 23\.976fps/)
+        assert.equal(out[0].behaviorHints.copystream.code, out[1].title.match(/🔗(CS-\w+)/)[1], 'relay and direct link share one code')
+        assert.equal(out[1].behaviorHints, undefined, 'the audio-source link gets no behaviorHints')
+        assert.ok(hits.every((h) => !h.url.includes('/tg/v/')), 'Telegram relay not used when a direct link exists')
+    })
+})
+
+test('Telegram relay reads: one at a time, marked so the relay never refreshes a link for them', async () => {
+    let active = 0, peak = 0
+    const seen = []
+    const fetcher = async (u, init) => {
+        seen.push(init.headers['x-copystream-probe'])
+        active++; peak = Math.max(peak, active)
+        await new Promise((r) => setTimeout(r, 30))
+        active--
+        return new Response('nope', {status: 404})
+    }
+    const probe = createMediaProbe({fetcher})
+    await probe.enrich(['a', 'b', 'c', 'd'].map((x) => ({title: 'tg', url: `http://127.0.0.1:7000/tg/v/${x.repeat(24)}/f.mkv`})), {budgetMs: 1000})
+    assert.equal(peak, 1)
+    assert.deepEqual(seen, ['1', '1', '1', '1'])
+})
+
+test('audio-only Telegram dub gets its frame rate from the index length, before any header read', async () => {
+    const {setMediaSeed} = await import('../lib/media-probe.js')
+    await withFiles({'/Movie.1080p.mkv': buildMkv({durationMs: 6_000_000})}, async (base, dir) => {
+        const probe = createMediaProbe({dir, headerBytes: 4096})
+        // a 23.976 fps video of 100 min; Telegram says the dub audio lasts 5754 s (whole seconds): made for 25 fps
+        const relay = 'http://127.0.0.1:1/tg/v/BBBBBBBBBBBBBBBBBBBBBBBB/a.mka'
+        const audio = setMediaSeed({title: 'فایل صوتی دوبله', url: relay}, {fileName: 'a.mka', size: 5000, durationSec: Math.round(6000 * 23.976 / 25), mimeType: 'audio/x-matroska', probeUrl: relay})
+        const out = await probe.enrich([{title: 'video', url: `${base}/Movie.1080p.mkv`}, audio], {budgetMs: 1500})
+        assert.equal(out[1].behaviorHints.copystream.audioOnly, true)
+        assert.equal(out[1].behaviorHints.copystream.sourceFps, 25)
+        assert.equal(out[1].behaviorHints.copystream.fpsSource, 'length')
+        assert.match(out[1].title, /🎧 Audio only · 25fps · 1h36m · 🔗CS-/)
+    })
+})

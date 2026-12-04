@@ -164,7 +164,8 @@ export async function handleTelegramRequest(indexer, req, res) {
     if (!['GET', 'HEAD'].includes(req.method)) { res.statusCode = 405; res.end(); return true }
     let target
     try {
-        target = await indexer.resolve(m[1])
+        // The addon's own file-info read (lib/media-probe.js) never makes the bot refresh a link.
+        target = await indexer.resolve(m[1], {refresh: !req.headers['x-copystream-probe']})
     } catch (error) {
         jlog('warn', 'telegram relay resolve failed', {error: String(error?.message || error)})
     }

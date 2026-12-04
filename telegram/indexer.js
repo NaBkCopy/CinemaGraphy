@@ -8,6 +8,7 @@ import {FlowError, runFlow} from './engine.js'
 import {createKeyedQueue, createPacer} from './queue.js'
 import {cacheKey} from './store.js'
 import {formatStreamTitle} from '../lib/stream-format.js'
+import {setMediaSeed} from '../lib/media-probe.js'
 
 export function humanSize(bytes) {
     const n = Number(bytes)
@@ -121,8 +122,20 @@ export function createTelegramIndexer({
         // A fresh direct link is offered as well: no server traffic, and usable as the audio
         // source in Nuvio (which wants a plain url without hints).
         const directFresh = r.kind === 'url' && r.url && Date.now() - (entry.refreshedAt || entry.at) < urlTtlMs
+        // What the index already knows about the file, for the stream's info line. The header
+        // read goes to the direct link when there is one (no Telegram traffic at all), else once
+        // through the relay, which then never refreshes an old link just for that read.
+        const seed = {
+            fileName: r.fileName || null,
+            size: Number(r.size) || 0,
+            durationSec: Number(r.duration) || 0,
+            mimeType: r.mimeType || '',
+            probeUrl: directFresh ? encodeDirectUrl(r.url) : relay.url,
+        }
+        setMediaSeed(relay, seed)
         if (!directFresh) return [relay]
         const direct = {url: encodeDirectUrl(r.url), title: `${title}\n🎧 Direct link (use as audio source)`}
+        setMediaSeed(direct, {...seed, plain: true}) // Nuvio wants this one without behaviorHints
         return r.msgId ? [relay, direct] : [direct]
     }
 
@@ -160,7 +173,7 @@ export function createTelegramIndexer({
          * Current playable target for a relay id: {kind: 'url', url} or {kind: 'file', raw, size, fileName, mimeType}.
          * Refreshes from the hand-off code (or a new search) when the old file/link is gone.
          */
-        async resolve(id) {
+        async resolve(id, {refresh = true} = {}) {
             const entry = store.getById(id)
             if (!entry || entry.status !== 'ok') return null
             const recipe = recipes.find((r) => r.name === entry.recipe)
@@ -173,6 +186,7 @@ export function createTelegramIndexer({
                 if (live?.snapshot?.media) return {kind: 'file', raw: live.raw, size: live.snapshot.media.size, fileName: live.snapshot.media.fileName, mimeType: live.snapshot.media.mimeType}
             }
             if (r.kind === 'url' && r.url && Date.now() - (entry.refreshedAt || entry.at) < urlTtlMs) return {kind: 'url', url: r.url}
+            if (!refresh) return null // e.g. a file-info read: not worth asking the bot again
             const refreshed = await this.refresh(entry.key)
             if (!refreshed) return null
             if (!refreshed.msgId && refreshed.kind === 'url') return {kind: 'url', url: refreshed.url}
