@@ -1,0 +1,201 @@
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import http from 'node:http'
+import os from 'node:os'
+import path from 'node:path'
+import test from 'node:test'
+
+import {createMediaProbe, matchCode, parseMatroska, roundFps} from '../lib/media-probe.js'
+import {addDubSubtitles, mergeTelegramStreams, parseSubtitlePath} from '../server.js'
+
+// ---- a tiny Matroska writer ----
+function vintSize(n) {
+    for (let len = 1; len <= 8; len++) {
+        if (n < 2 ** (7 * len) - 1) {
+            const b = Buffer.alloc(len)
+            let v = n
+            for (let i = len - 1; i >= 0; i--) { b[i] = v & 0xff; v = Math.floor(v / 256) }
+            b[0] |= 0x80 >> (len - 1)
+            return b
+        }
+    }
+    throw new Error('too big')
+}
+function idBuf(id) { const hex = id.toString(16); return Buffer.from(hex.length % 2 ? '0' + hex : hex, 'hex') }
+const el = (id, ...parts) => { const data = Buffer.concat(parts.map((p) => (Buffer.isBuffer(p) ? p : Buffer.from(p)))); return Buffer.concat([idBuf(id), vintSize(data.length), data]) }
+const uint = (id, v, len = 4) => { const b = Buffer.alloc(len); b.writeUIntBE(v, 0, len); return el(id, b) }
+const str = (id, s) => el(id, Buffer.from(s))
+const flt = (id, v) => { const b = Buffer.alloc(8); b.writeDoubleBE(v); return el(id, b) }
+
+function buildMkv({subs = null, durationMs = 5_400_000, audioCodec = 'A_EAC3', channels = 6, fpsDur = 41708333, height = 1080} = {}) {
+    const tracks = [
+        el(0xAE, uint(0xD7, 1, 1), uint(0x83, 1, 1), str(0x86, 'V_MPEGH/ISO/HEVC'), uint(0x23E383, fpsDur), el(0xE0, uint(0xB0, 1920, 2), uint(0xBA, height, 2))),
+        el(0xAE, uint(0xD7, 2, 1), uint(0x83, 2, 1), str(0x86, audioCodec), str(0x22B59C, 'per'), el(0xE1, uint(0x9F, channels, 1))),
+    ]
+    if (subs) tracks.push(el(0xAE, uint(0xD7, 3, 1), uint(0x83, 17, 1), str(0x86, 'S_TEXT/UTF8'), str(0x22B59C, 'per')))
+    const info = el(0x1549A966, uint(0x2AD7B1, 1_000_000), flt(0x4489, durationMs))
+    const tracksEl = el(0x1654AE6B, ...tracks)
+    // clusters: one per subtitle line, with filler "video" so lines sit far apart
+    const clusters = []
+    const cuePoints = []
+    let offset = 0
+    const seekHeadSize = 40
+    const headerLen = () => seekHeadSize + info.length + tracksEl.length
+    for (const [i, line] of (subs || []).entries()) {
+        const filler = el(0xA3, Buffer.concat([Buffer.from([0x81, 0, 0, 0x80]), Buffer.alloc(20_000, i)]))
+        const block = el(0xA0, el(0xA1, Buffer.concat([Buffer.from([0x83, 0, 0, 0]), Buffer.from(line.text)])), uint(0x9B, line.dur, 2))
+        const ts = uint(0xE7, line.at)
+        const clusterData = Buffer.concat([ts, filler, block])
+        const cluster = Buffer.concat([idBuf(0x1F43B675), vintSize(clusterData.length), clusterData])
+        const clusterHeaderLen = cluster.length - clusterData.length
+        cuePoints.push(el(0xBB, uint(0xB3, line.at), el(0xB7, uint(0xF7, 3, 1), uint(0xF1, 0), uint(0xF0, clusterHeaderLen + ts.length + filler.length))))
+        clusters.push({cluster, at: offset})
+        offset += cluster.length
+    }
+    if (!subs) clusters.push({cluster: el(0x1F43B675, uint(0xE7, 0), el(0xA3, Buffer.alloc(5000))), at: 0})
+    const clusterBytes = Buffer.concat(clusters.map((c) => c.cluster))
+    const cuesPos = headerLen() + clusterBytes.length
+    // fix cluster positions now that the header length is known
+    const fixedCues = (subs || []).map((line, i) => el(0xBB, uint(0xB3, line.at), el(0xB7, uint(0xF7, 3, 1), uint(0xF1, headerLen() + clusters[i].at), uint(0xF0, readRel(cuePoints[i])))))
+    const cues = el(0x1C53BB6B, ...fixedCues)
+    let seekHead = el(0x114D9B74, el(0x4DBB, el(0x53AB, idBuf(0x1C53BB6B)), uint(0x53AC, cuesPos)))
+    seekHead = Buffer.concat([seekHead, el(0xEC, Buffer.alloc(seekHeadSize - seekHead.length - 2))]) // Void pad
+    assert.equal(seekHead.length, seekHeadSize)
+    const segData = Buffer.concat([seekHead, info, tracksEl, clusterBytes, subs ? cues : Buffer.alloc(0)])
+    const ebml = el(0x1A45DFA3, str(0x4282, 'matroska'))
+    return Buffer.concat([ebml, idBuf(0x18538067), vintSize(segData.length), segData])
+}
+function readRel(cuePoint) { return cuePoint.readUInt32BE(cuePoint.length - 4) }
+
+async function withFiles(files, fn) {
+    const hits = []
+    const server = http.createServer((req, res) => {
+        const body = files[req.url.split('?')[0]]
+        if (!body) { res.writeHead(404); return res.end() }
+        const m = String(req.headers.range || '').match(/bytes=(\d+)-(\d+)/)
+        hits.push(req.url)
+        if (!m) { res.writeHead(200, {'content-type': 'video/x-matroska', 'content-length': body.length}); return res.end(body) }
+        const start = Number(m[1]), end = Math.min(Number(m[2]), body.length - 1)
+        res.writeHead(206, {'content-type': 'video/x-matroska', 'content-range': `bytes ${start}-${end}/${body.length}`})
+        res.end(body.subarray(start, end + 1))
+    })
+    await new Promise((r) => server.listen(0, '127.0.0.1', r))
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'probe-'))
+    try { return await fn(`http://127.0.0.1:${server.address().port}`, dir, hits) } finally { server.close(); fs.rmSync(dir, {recursive: true, force: true}) }
+}
+
+const LINES = [
+    {at: 1000, dur: 1500, text: 'سلام'},
+    {at: 4000, dur: 1200, text: 'خوبی؟'},
+    {at: 9000, dur: 2000, text: 'بریم'},
+    {at: 15000, dur: 1000, text: 'باشه'},
+    {at: 20000, dur: 1800, text: 'تمام'},
+    {at: 26000, dur: 1800, text: 'پایان'},
+]
+
+test('helpers: fps rounding and stable match codes', () => {
+    assert.equal(roundFps(1e9 / 41708333), 23.976)
+    assert.equal(roundFps(25.0001), 25)
+    assert.match(matchCode('a.mkv', 100), /^CS-[0-9a-z]{6}$/)
+    assert.equal(matchCode('A.mkv', 100), matchCode('a.mkv', 100))
+    assert.notEqual(matchCode('a.mkv', 100), matchCode('a.mkv', 101))
+})
+
+test('reads tracks, length and frame rate from a Matroska header', () => {
+    const m = parseMatroska(buildMkv({subs: LINES}))
+    assert.equal(m.tracks.length, 3)
+    assert.equal(Math.round(m.durationSec), 5400)
+    assert.equal(m.tracks[2].type, 17)
+})
+
+test('labels streams, adds hints, and builds a dub-matched subtitle from the SoftSub copy', () => withFiles({
+    '/Movie.2020.1080p.Dubbed.mkv': buildMkv({durationMs: 30_000}),
+    '/Movie.2020.1080p.SoftSub.mkv': buildMkv({subs: LINES, durationMs: 30_000}),
+}, async (base, dir, hits) => {
+    const probe = createMediaProbe({dir, headerBytes: 4096})
+    const streams = [
+        {title: 'دوبله فارسی 1080p', url: `${base}/Movie.2020.1080p.Dubbed.mkv`},
+        {title: 'زیرنویس فارسی 1080p', url: `${base}/Movie.2020.1080p.SoftSub.mkv`},
+        {title: 'torrent', infoHash: 'abc'},
+    ]
+    const out = await probe.enrich(streams, {titleId: 'tt1', budgetMs: 3000})
+    const dub = out[0]
+    assert.match(dub.title, /🎬 Video \+ audio · 1080p/)
+    assert.match(dub.title, /1080p HEVC · DD\+ 5\.1 · 23\.976fps · 1m · Audio: fa/)
+    assert.match(dub.title, /🔗CS-[0-9a-z]{6}/)
+    assert.equal(dub.behaviorHints.filename, 'Movie.2020.1080p.Dubbed.mkv')
+    assert.equal(dub.behaviorHints.copystream.audio[0].codec, 'DD+')
+    assert.match(out[1].title, /Subs: inside \(fa\)/)
+    assert.match(dub.title, /Subs: none/)
+    assert.equal(out[2], streams[2])
+
+    await probe.idle()
+    const code = dub.behaviorHints.copystream.code
+    const srt = String(probe.readSubtitle(code))
+    assert.match(srt, /^1\n00:00:01,000 --> 00:00:02,500\nسلام/)
+    assert.equal((srt.match(/-->/g) || []).length, 6)
+    // never downloaded the SoftSub file whole: every read was a small range
+    assert.ok(hits.length < 30)
+
+    const size = dub.behaviorHints.videoSize
+    const forFile = probe.subtitlesFor('tt1', {filename: 'Movie.2020.1080p.Dubbed.mkv', videoSize: size}, 'https://x')
+    assert.equal(forFile.length, 1)
+    assert.equal(forFile[0].url, `https://x/dubsub/${code}.srt`)
+    assert.match(forFile[0].lang, new RegExp(`^Persian · Dub · 🔗${code}$`))
+    assert.equal(probe.subtitlesFor('tt1', {filename: 'Other.mkv', videoSize: 5}).length, 0)
+    assert.equal(probe.subtitlesFor('tt1').length, 1)
+
+    // second listing: the label says a matched subtitle exists, nothing is read again
+    const before = hits.length
+    const again = await probe.enrich(streams, {titleId: 'tt1', budgetMs: 100})
+    assert.match(again[0].title, /Subs: external \(fa\) · 🔗CS-/)
+    assert.deepEqual(again[0].behaviorHints.copystream.subs, {inside: [], external: [{lang: 'fa', id: `copystream:${code}`}]})
+    assert.equal(hits.length, before)
+}))
+
+test('skips extraction when the dubbed file already has subtitles', () => withFiles({
+    '/Show.Dubbed.mkv': buildMkv({subs: LINES, durationMs: 30_000}),
+    '/Show.SoftSub.mkv': buildMkv({subs: LINES, durationMs: 30_000}),
+}, async (base, dir) => {
+    const probe = createMediaProbe({dir, headerBytes: 4096})
+    const out = await probe.enrich([
+        {title: 'Dubbed', url: `${base}/Show.Dubbed.mkv`},
+        {title: 'SoftSub', url: `${base}/Show.SoftSub.mkv`},
+    ], {titleId: 'tt2', budgetMs: 3000})
+    await probe.idle()
+    assert.equal(probe.subtitlesFor('tt2').length, 0)
+    assert.match(out[0].title, /Subs: inside \(fa\)/)
+}))
+
+test('audio-only dub gets sourceFps from its length', async () => {
+    // Build a video-less file by hand: header with only an audio track.
+    const audioOnly = (() => {
+        const info = el(0x1549A966, uint(0x2AD7B1, 1_000_000), flt(0x4489, 6_000_000 * 23.976 / 25))
+        const tracks = el(0x1654AE6B, el(0xAE, uint(0xD7, 1, 1), uint(0x83, 2, 1), str(0x86, 'A_AAC'), str(0x22B59C, 'per'), el(0xE1, uint(0x9F, 2, 1))))
+        const seg = Buffer.concat([info, tracks, el(0x1F43B675, uint(0xE7, 0))])
+        return Buffer.concat([el(0x1A45DFA3, str(0x4282, 'matroska')), idBuf(0x18538067), vintSize(seg.length), seg])
+    })()
+    await withFiles({'/Movie.1080p.mkv': buildMkv({durationMs: 6_000_000}), '/Movie.Dub.mka': audioOnly}, async (base, dir) => {
+        const probe = createMediaProbe({dir, headerBytes: 4096})
+        const out = await probe.enrich([
+            {title: 'video', url: `${base}/Movie.1080p.mkv`},
+            {title: 'فایل صوتی دوبله', url: `${base}/Movie.Dub.mka`},
+        ], {titleId: 'tt3', budgetMs: 3000})
+        const a = out[1]
+        assert.match(a.title, /🎧 Audio only · AAC 2\.0 · 25fps · 1h36m · Audio: fa/)
+        assert.equal(a.behaviorHints.copystream.audioOnly, true)
+        assert.equal(a.behaviorHints.copystream.sourceFps, 25)
+        assert.equal(a.behaviorHints.copystream.fpsSource, 'length')
+    })
+})
+
+test('server helpers: subtitle path parsing, merging, and enrichment in the stream merge', async () => {
+    assert.deepEqual(parseSubtitlePath('/subtitles/series/tt1%3A1%3A2/filename=a.mkv&videoSize=99.json'), {type: 'series', id: 'tt1:1:2', extra: {filename: 'a.mkv', videoSize: 99}})
+    assert.deepEqual(parseSubtitlePath('/c/abc/subtitles/movie/tt1.json'), {type: 'movie', id: 'tt1', extra: {filename: '', videoSize: 0}})
+    const merged = await addDubSubtitles(new Response(JSON.stringify({subtitles: [{id: 'os'}]}), {status: 200}), [{id: 'copystream:CS-aaaaaa'}])
+    assert.deepEqual((await merged.json()).subtitles.map((s) => s.id), ['copystream:CS-aaaaaa', 'os'])
+
+    const fakeProbe = {enrich: async (streams) => streams.map((s) => ({...s, title: `${s.title}\nfacts`}))}
+    const res = await mergeTelegramStreams(new Response(JSON.stringify({streams: [{title: 'a', url: 'http://h/a.mkv'}]}), {status: 200}), [], {probe: fakeProbe})
+    assert.equal((await res.json()).streams[0].title, 'a\nfacts')
+})

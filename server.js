@@ -7,6 +7,7 @@
 // (run with `node --env-file=.env server.js`). Put it behind Caddy/nginx for HTTPS; the
 // public address is taken from Host + X-Forwarded-Proto, or PUBLIC_BASE_URL if set.
 import fs from 'node:fs'
+import nodePath from 'node:path'
 import http from 'node:http'
 import {Readable} from 'node:stream'
 import {pathToFileURL} from 'node:url'
@@ -16,6 +17,7 @@ import f2relay from './api/f2relay.js'
 import f2mstream from './api/f2mstream.js'
 import {createTelegramFromEnv, handleTelegramRequest, parseStreamPath, telegramStreamsFor} from './telegram/http.js'
 import {createLinkChecker} from './lib/link-check.js'
+import {createMediaProbe} from './lib/media-probe.js'
 
 // Small in-memory stand-in for the Workers Cache API (caches.default), used for the 90 s stream cache.
 export function createMemoryCache({maxEntries = 2000} = {}) {
@@ -56,23 +58,50 @@ export function loadServerEnv(processEnv = process.env, wranglerPath = new URL('
  * put the Telegram streams first (dubbed, so they lead). The Telegram lookup has its own time
  * limit (TG_STREAM_WAIT_MS); when it runs out the other streams are shown without it.
  */
-export async function mergeTelegramStreams(response, tgStreamsPromise, {checker = null, localize} = {}) {
+export async function mergeTelegramStreams(response, tgStreamsPromise, {checker = null, localize, probe = null, titleId = '', probeWaitMs = 1500} = {}) {
     if (response.status !== 200) return response
     let data
     try { data = JSON.parse(await response.clone().text()) } catch { return response }
     let rest = Array.isArray(data?.streams) ? data.streams : []
+    // Start the header reads now, next to the link check; their results are used below.
+    if (probe) probe.enrich(rest, {localize, budgetMs: 0}).catch(() => {})
     const dropped = []
     const onDrop = (st, why) => { let host = ''; try { host = new URL(st.url).host } catch { /* */ } dropped.push(`${host}: ${why}`) }
     const checking = checker ? checker.filter(rest, {skip: (s) => /\/tg\/v\//.test(s.url), localize, onDrop}).catch(() => rest) : Promise.resolve(rest)
     const [extra, checked] = await Promise.all([Promise.resolve(tgStreamsPromise).catch(() => []), checking])
     if (dropped.length) console.log(JSON.stringify({level: 'info', message: 'dead links hidden', total: rest.length, hidden: dropped.length, why: dropped.slice(0, 20)}))
-    if (!extra?.length && checked.length === rest.length) return response
+    if (!extra?.length && checked.length === rest.length && !probe) return response
     rest = checked
-    const streams = [...(extra || []), ...rest]
+    let streams = [...(extra || []), ...rest]
+    if (probe) {
+        try { streams = await probe.enrich(streams, {titleId, localize, budgetMs: probeWaitMs}) } catch { /* keep the plain list */ }
+    }
     const headers = new Headers(response.headers)
     headers.delete('content-length')
     headers.set('cache-control', 'no-store')
     return new Response(JSON.stringify({...data, streams}), {status: 200, headers})
+}
+
+/** /subtitles/movie/tt1.json or /subtitles/series/tt1:1:2/filename=a.mkv&videoSize=9.json -> {type, id, extra}. */
+export function parseSubtitlePath(pathname) {
+    const m = String(pathname || '').match(/^(?:\/c\/[^/]+)?\/subtitles\/(movie|series)\/([^/]+?)(?:\/([^/]*))?\.json$/)
+    if (!m) return null
+    let extra = {}
+    try { extra = Object.fromEntries(new URLSearchParams(decodeURIComponent(m[3] || ''))) } catch { /* none */ }
+    return {type: m[1], id: decodeURIComponent(m[2]), extra: {filename: extra.filename || '', videoSize: Number(extra.videoSize) || 0}}
+}
+
+/** Put the dub-matched subtitles first in a /subtitles/ response. */
+export async function addDubSubtitles(response, own) {
+    if (!own?.length || response.status !== 200) return response
+    let data
+    try { data = JSON.parse(await response.clone().text()) } catch { data = {} }
+    const list = Array.isArray(data?.subtitles) ? data.subtitles : []
+    const headers = new Headers(response.headers)
+    headers.delete('content-length')
+    headers.set('content-type', 'application/json; charset=utf-8')
+    headers.set('cache-control', 'no-store')
+    return new Response(JSON.stringify({...data, subtitles: [...own, ...list]}), {status: 200, headers})
 }
 
 function publicBase(req, env) {
@@ -83,7 +112,8 @@ function publicBase(req, env) {
     return `${proto === 'https' ? 'https' : 'http'}://${host}`
 }
 
-export function createServer(env = loadServerEnv(), {telegram = createTelegramFromEnv(env), fetcher = fetch} = {}) {
+export function createServer(env = loadServerEnv(), options = {}) {
+    const {telegram = createTelegramFromEnv(env), fetcher = fetch} = options
     if (typeof globalThis.caches === 'undefined') globalThis.caches = {default: createMemoryCache()}
     const handler = createWorkerHandler()
     // Dead-link filter for stream lists; LINK_CHECK=0 turns it off.
@@ -91,6 +121,12 @@ export function createServer(env = loadServerEnv(), {telegram = createTelegramFr
         fetcher,
         timeoutMs: Number(env.LINK_CHECK_TIMEOUT_MS) || 3000,
     })
+    // File facts (audio/video/fps/length) and dub-matched subtitles; MEDIA_PROBE=0 turns it off.
+    const probe = options.probe !== undefined ? options.probe : (/^(0|false|off)$/i.test(String(env.MEDIA_PROBE || '')) ? null : createMediaProbe({
+        fetcher,
+        dir: env.MEDIA_PROBE_DIR || nodePath.join(process.cwd(), 'data', 'media'),
+    }))
+    const probeWaitMs = Number(env.MEDIA_PROBE_WAIT_MS) >= 0 && env.MEDIA_PROBE_WAIT_MS !== undefined ? Number(env.MEDIA_PROBE_WAIT_MS) : 1500
     const localPort = Number(env.PORT) > 0 ? Number(env.PORT) : 7000
     return http.createServer(async (req, res) => {
         try {
@@ -103,6 +139,16 @@ export function createServer(env = loadServerEnv(), {telegram = createTelegramFr
             if (/^\/api\/f2mstream(?:\?|$)/.test(path)) return await f2mstream(req, res)
             // Telegram indexer: video relay and health (only when TG_* settings are present).
             if (path.startsWith('/tg/') && await handleTelegramRequest(telegram, req, res)) return
+            // Subtitles taken from a SoftSub copy and matched to one dubbed file.
+            const dubsub = path.match(/^\/dubsub\/(CS-[0-9a-z]{6})\.srt(?:\?|$)/)
+            if (dubsub) {
+                const body = probe?.readSubtitle(dubsub[1])
+                res.statusCode = body ? 200 : 404
+                res.setHeader('content-type', body ? 'application/x-subrip; charset=utf-8' : 'text/plain')
+                res.setHeader('access-control-allow-origin', '*')
+                if (body) res.setHeader('cache-control', 'public, max-age=86400')
+                return res.end(body || 'not found')
+            }
             // Persian-dub streams found through Telegram bots, looked up next to the other sources.
             const streamPath = req.method === 'GET' ? parseStreamPath(path.split('?')[0]) : null
             const tgStreams = streamPath && telegram ? telegramStreamsFor(telegram, path.split('?')[0], base, env, fetcher).catch(() => []) : null
@@ -119,11 +165,13 @@ export function createServer(env = loadServerEnv(), {telegram = createTelegramFr
             res.on('close', () => { if (!res.writableFinished) controller.abort() })
             const request = new Request(`${base}${path}`, {method: req.method, headers, signal: controller.signal})
             let response = await handler(request, reqEnv)
-            if (streamPath && (tgStreams || checker)) {
+            if (streamPath && (tgStreams || checker || probe)) {
                 // Links that point back at this server (/nk/, /hp/, relays) are checked over loopback.
                 const localize = (u) => (u.startsWith(base) ? `http://127.0.0.1:${localPort}${u.slice(base.length)}` : u)
-                response = await mergeTelegramStreams(response, tgStreams || [], {checker, localize})
+                response = await mergeTelegramStreams(response, tgStreams || [], {checker, localize, probe, titleId: streamPath.id, probeWaitMs})
             }
+            const subPath = probe && req.method === 'GET' ? parseSubtitlePath(path.split('?')[0]) : null
+            if (subPath) response = await addDubSubtitles(response, probe.subtitlesFor(subPath.id, subPath.extra, base))
 
             res.statusCode = response.status
             response.headers.forEach((v, k) => {
