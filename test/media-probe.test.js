@@ -316,8 +316,8 @@ test('Telegram streams: index info shows at once, the header read uses the direc
         const quick = await probe.enrich([relay, direct], {titleId: 'tt8', budgetMs: 0})
         assert.match(quick[0].title, /\n🎬 Video \+ audio · 2h28m · 🔗CS-[0-9a-z]{6}$/)
         assert.equal(quick[0].behaviorHints.copystream.partial, true)
-        await new Promise((r) => setTimeout(r, 300))
-        const out = await probe.enrich([relay, direct], {titleId: 'tt8', budgetMs: 1000})
+        await probe.probe(seed.probeUrl) // joins the read the first call started
+        const out = await probe.enrich([relay, direct], {titleId: 'tt8', budgetMs: 0})
         assert.match(out[0].title, /DD\+ 5\.1 · 23\.976fps/)
         assert.equal(out[0].behaviorHints.copystream.code, out[1].title.match(/🔗(CS-\w+)/)[1], 'relay and direct link share one code')
         assert.equal(out[1].behaviorHints, undefined, 'the audio-source link gets no behaviorHints')
@@ -431,3 +431,23 @@ test('stream lists: the file-info wait runs next to the link check, and caching 
     assert.equal(again.headers.get('cache-control'), 'public, max-age=90, s-maxage=90')
     assert.match((await again.json()).streams[0].title, /🔗CS-/)
 }, {delayMs: 2500})) // header reads take 2.5 s
+
+test('stored subtitles and lookup tables are capped', () => withFiles({
+    '/a.dub.mkv': fixture('dub.mkv'),
+    '/b.dub.mkv': fixture('dub.mkv'),
+    '/softsub.mkv': fixture('softsub.mkv'),
+}, async (base, dir) => {
+    const probe = createMediaProbe({dir, maxSubFiles: 1, maxEntries: 3})
+    const out = await probe.enrich([
+        {title: 'دوبله', url: `${base}/a.dub.mkv`},
+        {title: 'دوبله', url: `${base}/b.dub.mkv`},
+        {title: 'زیرنویس', url: `${base}/softsub.mkv`},
+    ], {titleId: 'tt6', budgetMs: 3000})
+    await probe.idle()
+    const [a, b] = out.map((s) => s.behaviorHints.copystream.code)
+    assert.equal(probe.readSubtitle(a), null, 'oldest .srt removed')
+    assert.ok(probe.readSubtitle(b))
+    assert.equal(fs.readdirSync(path.join(dir, 'dubsubs')).length, 1)
+    assert.deepEqual(probe.subtitlesFor('tt6').map((s) => s.id), [`copystream:${b}`])
+    assert.ok(probe.stats().codes <= 3)
+}))
