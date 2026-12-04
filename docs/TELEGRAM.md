@@ -98,7 +98,7 @@ On the server, stop the service first (`sudo systemctl stop cinemagraphy`) or us
 | `TG_ADMIN_KEY` | `ADMIN_PASSWORD` | key for the detailed health page |
 | `TG_LINK_SECRET` | random, saved in the cache file | signs the `/tg/v/` ids |
 | `TG_DEBUG` | off | `1` logs every step of every lookup |
-| `LINK_CHECK` | on | `0` turns off the dead-link filter (each non-Telegram link gets a 1-byte request, 3 s max; links answering 404/5xx or a web page are hidden; timeouts and 401/403/429 are kept) |
+| `LINK_CHECK` | on | `0` turns off the dead-link filter (each non-Telegram link gets a 1-byte request, 3 s max; links answering 404/5xx, a 401/403/429/503 HTML error page, a web page or error message, a file under 512 KB, a missing host or refused connection, or an HLS playlist whose media is gone are hidden; timeouts, resets and bare 401/403/429/503 are kept) |
 | `LINK_CHECK_TIMEOUT_MS` | `3000` | how long a link may take to answer |
 
 ## How it behaves
