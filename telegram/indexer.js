@@ -132,6 +132,8 @@ export function createTelegramIndexer({
             durationSec: Number(r.duration) || 0,
             mimeType: r.mimeType || '',
             probeUrl: directFresh ? encodeDirectUrl(r.url) : relay.url,
+            // The direct link's host may answer this server too slowly: then read through the relay.
+            fallbackUrl: directFresh ? relay.url : '',
         }
         setMediaSeed(relay, seed)
         if (!directFresh) return [relay]

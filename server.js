@@ -117,6 +117,18 @@ export async function addDubSubtitles(response, own) {
     return new Response(JSON.stringify({...data, subtitles: [...own, ...list]}), {status: 200, headers})
 }
 
+/**
+ * Range relay for file-info reads from hosts that answer this server too slowly: MEDIA_PROBE_RELAY_URL,
+ * else api/headread.js next to the F2Media relay on Vercel. MEDIA_PROBE_RELAY_URL=0 turns it off.
+ */
+export function mediaProbeRelay(env = {}) {
+    const set = String(env.MEDIA_PROBE_RELAY_URL || '').trim()
+    if (/^(0|false|off)$/i.test(set)) return {}
+    const f2 = String(env.F2MEDIA_RELAY_URL || '').trim()
+    const relayUrl = set || (/\/api\/f2relay\/?$/.test(f2) ? f2.replace(/\/api\/f2relay\/?$/, '/api/headread') : '')
+    return relayUrl ? {relayUrl, relayKey: String(env.F2MEDIA_RELAY_KEY || '').trim()} : {}
+}
+
 function publicBase(req, env) {
     const fixed = String(env.PUBLIC_BASE_URL || '').replace(/\/+$/, '')
     if (fixed) return fixed
@@ -138,6 +150,7 @@ export function createServer(env = loadServerEnv(), options = {}) {
     const probe = options.probe !== undefined ? options.probe : (/^(0|false|off)$/i.test(String(env.MEDIA_PROBE || '')) ? null : createMediaProbe({
         fetcher,
         dir: env.MEDIA_PROBE_DIR || nodePath.join(process.cwd(), 'data', 'media'),
+        ...mediaProbeRelay(env),
     }))
     const probeWaitMs = Number(env.MEDIA_PROBE_WAIT_MS) >= 0 && env.MEDIA_PROBE_WAIT_MS !== undefined ? Number(env.MEDIA_PROBE_WAIT_MS) : 1500
     const localPort = Number(env.PORT) > 0 ? Number(env.PORT) : 7000

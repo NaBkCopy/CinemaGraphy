@@ -339,6 +339,15 @@ describe('indexer: cache, retry, relay', () => {
         assert.ok(seeds.length >= 1)
         for (const seed of seeds) assert.equal(seed.fileName, relayName)
     })
+    test('a Telegram direct link is read for file info first, with the relay as the fallback', async () => {
+        const idx = makeIndexer(createMockTelegram({fileWithLink: true}))
+        const streams = await idx.findStreams({type: 'movie', title: 'Inception', year: 2010}, {baseUrl: 'https://x'})
+        const relay = streams.find((s) => s.url.includes('/tg/v/'))
+        const seed = relay[Symbol.for('copystream.mediaSeed')]
+        assert.ok(streams.length > 1, 'a fresh direct link is offered')
+        assert.ok(!seed.probeUrl.includes('/tg/v/'), 'direct link first')
+        assert.equal(seed.fallbackUrl, relay.url)
+    })
     test('relay HTTP: byte ranges are served from the Telegram file', async () => {
         const mock = createMockTelegram()
         const idx = makeIndexer(mock)

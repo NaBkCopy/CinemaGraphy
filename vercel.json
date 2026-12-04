@@ -12,6 +12,10 @@
       "destination": "/api/f2mstream"
     },
     {
+      "source": "/api/headread",
+      "destination": "/api/headread"
+    },
+    {
       "source": "/api/addon",
       "destination": "/api/addon"
     },

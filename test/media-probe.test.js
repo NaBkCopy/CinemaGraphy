@@ -492,3 +492,67 @@ test('a link the dead-link check hides is never read for file info', () => withF
     assert.ok(probeCalls.some((u) => u.endsWith('/dub.mkv')))
     assert.ok(!probeCalls.some((u) => u.endsWith('/gone.mkv')), probeCalls.join(' '))
 }))
+
+test('a Telegram file whose direct link fails is read through the relay instead', () => withFixtures(async (base, dir) => {
+    const {setMediaSeed} = await import('../lib/media-probe.js')
+    const hits = []
+    const probe = createMediaProbe({dir, fetcher: (u, init) => { hits.push(String(u)); return fetch(u, init) }})
+    const seed = {fileName: 'Film.Dubbed.mkv', size: 46_836, probeUrl: `${base}/direct-gone.mkv`, fallbackUrl: `${base}/dub.mkv`}
+    const out = await probe.enrich([setMediaSeed({title: 'tg', url: `${base}/dub.mkv`}, seed)], {budgetMs: 3000})
+    assert.match(out[0].title, /1080p|DD\+ 5\.1/)
+    assert.deepEqual([...new Set(hits.map((u) => u.replace(base, '')))], ['/direct-gone.mkv', '/dub.mkv'])
+}))
+
+test('a site file that answers too slowly is read through the Range relay, and that host goes relay-first', () => withFixtures(async (base, dir) => {
+    const relayUrl = 'https://relay.test/api/headread'
+    const hits = []
+    const fetcher = async (u, init) => {
+        const url = String(u)
+        hits.push(url.startsWith(relayUrl) ? `relay:${new URL(url).searchParams.get('url')}` : url)
+        if (url.startsWith(relayUrl)) return fetch(`${base}/dub.mkv`, init)
+        if (url.startsWith('https://slow.example/')) throw Object.assign(new Error('aborted'), {name: 'AbortError'})
+        return fetch(u, init)
+    }
+    const probe = createMediaProbe({dir, fetcher, relayUrl})
+    const a = await probe.enrich([{title: 'a', url: 'https://slow.example/a.mkv'}], {budgetMs: 3000})
+    assert.match(a[0].title, /DD\+ 5\.1/)
+    assert.deepEqual(hits, ['https://slow.example/a.mkv', 'relay:https://slow.example/a.mkv'])
+    hits.length = 0
+    await probe.enrich([{title: 'b', url: 'https://slow.example/b.mkv'}], {budgetMs: 3000})
+    assert.equal(hits[0], 'relay:https://slow.example/b.mkv', 'relay first for a host already known to be slow')
+    hits.length = 0
+    // A link that needs cookies is never sent through the relay.
+    await probe.enrich([{title: 'c', url: 'https://slow.example/c.mkv', behaviorHints: {proxyHeaders: {request: {Cookie: 'x=1'}}}}], {budgetMs: 3000})
+    assert.ok(hits.every((h) => !h.startsWith('relay:')), hits.join(' '))
+}))
+
+test('Range relay function: only small ranges of media files on public https hosts', async () => {
+    const {default: handler, parseRange, allowedTarget} = await import('../api/headread.js')
+    assert.deepEqual(parseRange('bytes=0-1048575'), {start: 0, end: 1048575})
+    for (const bad of ['', 'bytes=0-', 'bytes=8-0', `bytes=0-${18 << 20}`, 'bytes=-5']) assert.equal(parseRange(bad), null, bad)
+    for (const bad of ['http://a.example/x.mkv', 'https://127.0.0.1/x', 'https://192.168.1.2/x', 'https://localhost/x', 'https://u:p@a.example/x']) assert.equal(allowedTarget(bad), null, bad)
+    assert.ok(allowedTarget('https://dl5.asldl.site/movies/a.mkv'))
+    const run = async (url, range, upstream) => {
+        const real = globalThis.fetch
+        globalThis.fetch = async () => upstream
+        const res = {statusCode: 0, headers: {}, chunks: [], setHeader(k, v) { this.headers[k.toLowerCase()] = v }, write(c) { this.chunks.push(c) }, end(c) { if (c) this.chunks.push(Buffer.from(c)); this.done = true }}
+        try { await handler({method: 'GET', url: `/api/headread?url=${encodeURIComponent(url)}`, headers: range ? {range} : {}}, res) } finally { globalThis.fetch = real }
+        return {status: res.statusCode, body: Buffer.concat(res.chunks), headers: res.headers}
+    }
+    const file = () => new Response(new Uint8Array(4096).fill(7), {status: 206, headers: {'content-type': 'video/x-matroska', 'content-range': 'bytes 0-99/5000000'}})
+    const ok = await run('https://a.example/x.mkv', 'bytes=0-99', file())
+    assert.equal(ok.status, 206)
+    assert.equal(ok.body.length, 100, 'never more than the range asked for')
+    assert.equal(ok.headers['content-range'], 'bytes 0-99/5000000')
+    assert.equal((await run('https://a.example/x.mkv', '', file())).status, 416)
+    assert.equal((await run('https://a.example/page', 'bytes=0-99', new Response('<html>', {status: 200, headers: {'content-type': 'text/html'}}))).status, 415)
+    assert.equal((await run('https://10.0.0.1/x.mkv', 'bytes=0-99', file())).status, 400)
+})
+
+test('the relay address is taken from MEDIA_PROBE_RELAY_URL or next to the F2Media relay', async () => {
+    const {mediaProbeRelay} = await import('../server.js')
+    assert.deepEqual(mediaProbeRelay({F2MEDIA_RELAY_URL: 'https://x.vercel.app/api/f2relay', F2MEDIA_RELAY_KEY: 'k'}), {relayUrl: 'https://x.vercel.app/api/headread', relayKey: 'k'})
+    assert.deepEqual(mediaProbeRelay({MEDIA_PROBE_RELAY_URL: 'https://r.example/h', F2MEDIA_RELAY_URL: 'https://x.vercel.app/api/f2relay'}), {relayUrl: 'https://r.example/h', relayKey: ''})
+    assert.deepEqual(mediaProbeRelay({MEDIA_PROBE_RELAY_URL: '0', F2MEDIA_RELAY_URL: 'https://x.vercel.app/api/f2relay'}), {})
+    assert.deepEqual(mediaProbeRelay({}), {})
+})
