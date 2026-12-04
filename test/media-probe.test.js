@@ -353,3 +353,20 @@ test('audio-only Telegram dub gets its frame rate from the index length, before 
         assert.match(out[1].title, /🎧 Audio only · 25fps · 1h36m · 🔗CS-/)
     })
 })
+
+test('an interrupted or failed subtitle job is tried again later, not forever skipped', () => withFixtures(async (base, dir) => {
+    const code = matchCode('dub.mkv', fixture('dub.mkv').length)
+    const hour = 3600_000
+    const run = async (state) => {
+        fs.writeFileSync(path.join(dir, 'media-probe.json'), JSON.stringify({results: [], subs: [[code, state]], titles: []}))
+        fs.rmSync(path.join(dir, 'dubsubs'), {recursive: true, force: true})
+        const probe = createMediaProbe({dir})
+        await probe.enrich([{title: 'دوبله', url: `${base}/dub.mkv`}, {title: 'زیرنویس', url: `${base}/softsub.mkv`}], {budgetMs: 3000})
+        await probe.idle()
+        return Boolean(probe.readSubtitle(code))
+    }
+    assert.equal(await run({status: 'pending', at: Date.now() - 2 * hour}), true, 'left pending by a restart')
+    assert.equal(await run({status: 'failed', at: Date.now() - 25 * hour}), true, 'failed a day ago')
+    assert.equal(await run({status: 'failed', at: Date.now() - 60_000}), false, 'failed a minute ago: wait')
+    assert.equal(await run({status: 'none', at: Date.now() - 8 * 24 * hour}), true, 'no index a week ago')
+}))
