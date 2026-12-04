@@ -370,3 +370,12 @@ test('an interrupted or failed subtitle job is tried again later, not forever sk
     assert.equal(await run({status: 'failed', at: Date.now() - 60_000}), false, 'failed a minute ago: wait')
     assert.equal(await run({status: 'none', at: Date.now() - 8 * 24 * hour}), true, 'no index a week ago')
 }))
+
+test('request headers (cookies, referer) are never written to disk', () => withFixtures(async (base, dir) => {
+    const probe = createMediaProbe({dir, saveDelayMs: 10})
+    await probe.enrich([{title: 'x', url: `${base}/dub.mkv`, behaviorHints: {proxyHeaders: {request: {Cookie: 'session=SECRET123', Referer: 'https://site/'}}}}], {titleId: 'tt1', budgetMs: 3000})
+    await new Promise((r) => setTimeout(r, 100))
+    const disk = fs.readFileSync(path.join(dir, 'media-probe.json'), 'utf8')
+    assert.ok(disk.includes('dub.mkv'), 'index was saved')
+    assert.ok(!disk.includes('SECRET123') && !disk.includes('https://site/'))
+}))
