@@ -379,3 +379,9 @@ test('request headers (cookies, referer) are never written to disk', () => withF
     assert.ok(disk.includes('dub.mkv'), 'index was saved')
     assert.ok(!disk.includes('SECRET123') && !disk.includes('https://site/'))
 }))
+
+test('file names with & or + still find their subtitle', () => {
+    assert.equal(parseSubtitlePath('/subtitles/movie/tt1/filename=Tom%20%26%20Jerry.mkv&videoSize=99.json').extra.filename, 'Tom & Jerry.mkv')
+    assert.equal(parseSubtitlePath('/subtitles/movie/tt1/filename=Movie+Dub.mkv&videoSize=99.json').extra.filename, 'Movie+Dub.mkv')
+    assert.equal(parseSubtitlePath('/subtitles/movie/tt1/videoHash=ab&videoSize=5&filename=%D9%81%DB%8C%D9%84%D9%85.mkv.json').extra.filename, 'فیلم.mkv')
+})

@@ -87,7 +87,9 @@ export function parseSubtitlePath(pathname) {
     const m = String(pathname || '').match(/^(?:\/c\/[^/]+)?\/subtitles\/(movie|series)\/([^/]+?)(?:\/([^/]*))?\.json$/)
     if (!m) return null
     let extra = {}
-    try { extra = Object.fromEntries(new URLSearchParams(decodeURIComponent(m[3] || ''))) } catch { /* none */ }
+    // Parse the raw (still encoded) text: decoding first would split "Tom %26 Jerry" at the "&".
+    // A literal "+" is part of the name (apps encode spaces as %20), so keep it.
+    try { extra = Object.fromEntries(new URLSearchParams(String(m[3] || '').replace(/\+/g, '%2B'))) } catch { /* none */ }
     return {type: m[1], id: decodeURIComponent(m[2]), extra: {filename: extra.filename || '', videoSize: Number(extra.videoSize) || 0}}
 }
 
