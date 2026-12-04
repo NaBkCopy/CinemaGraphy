@@ -199,3 +199,39 @@ test('server helpers: subtitle path parsing, merging, and enrichment in the stre
     const res = await mergeTelegramStreams(new Response(JSON.stringify({streams: [{title: 'a', url: 'http://h/a.mkv'}]}), {status: 200}), [], {probe: fakeProbe})
     assert.equal((await res.json()).streams[0].title, 'a\nfacts')
 })
+
+// ---- real files made with ffmpeg (test/fixtures/media), checked against ffprobe ----
+const FIX = new URL('./fixtures/media/', import.meta.url)
+const fixture = (name) => fs.readFileSync(new URL(name, FIX))
+async function withFixtures(fn, {ignoreRange = false} = {}) {
+    const files = {}
+    for (const f of ['dub.mkv', 'softsub.mkv', 'softsub-ass.mkv', 'end.mp4']) files[`/${f}`] = fixture(f)
+    const sent = {bytes: 0}
+    const server = http.createServer((req, res) => {
+        const body = files[req.url.split('?')[0]]
+        if (!body) { res.writeHead(404); return res.end() }
+        const m = String(req.headers.range || '').match(/bytes=(\d+)-(\d+)/)
+        if (!m || ignoreRange) { sent.bytes += body.length; res.writeHead(200, {'content-type': 'video/x-matroska', 'content-length': body.length}); return res.end(body) }
+        const start = Number(m[1]), end = Math.min(Number(m[2]), body.length - 1)
+        sent.bytes += end - start + 1
+        res.writeHead(206, {'content-type': 'video/x-matroska', 'content-range': `bytes ${start}-${end}/${body.length}`})
+        res.end(body.subarray(start, end + 1))
+    })
+    await new Promise((r) => server.listen(0, '127.0.0.1', r))
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'probe-'))
+    try { return await fn(`http://127.0.0.1:${server.address().port}`, dir, sent) } finally { server.close(); fs.rmSync(dir, {recursive: true, force: true}) }
+}
+
+test('header facts of ffmpeg-made files match ffprobe', () => withFixtures(async (base, dir) => {
+    const probe = createMediaProbe({dir})
+    const dub = (await probe.probe(`${base}/dub.mkv`)).info
+    assert.deepEqual([dub.container, dub.video.codec, dub.video.width, dub.video.height, dub.video.fps], ['mkv', 'H.264', 64, 48, 23.976])
+    assert.deepEqual(dub.audio.map((a) => [a.codec, a.channels]), [['DD+', 6]])
+    assert.equal(Math.round(dub.durationSec), 10)
+    const soft = (await probe.probe(`${base}/softsub.mkv`)).info
+    assert.deepEqual(soft.subs.map((s) => [s.format, s.lang]), [['srt', 'fa']])
+    const ass = (await probe.probe(`${base}/softsub-ass.mkv`)).info
+    assert.deepEqual(ass.subs.map((s) => [s.format, s.lang]), [['ass', 'fa']])
+    const mp4 = (await probe.probe(`${base}/end.mp4`)).info // index (moov) after the media
+    assert.deepEqual([mp4.container, mp4.video.fps, mp4.audio[0].codec, mp4.audio[0].channels, Math.round(mp4.durationSec)], ['mp4', 25, 'DD+', 6, 10])
+}))
