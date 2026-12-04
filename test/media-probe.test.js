@@ -289,3 +289,14 @@ test('extracts the Persian track from ffmpeg-made SoftSub files (SRT and ASS), r
         })
     }
 })
+
+test('a server that ignores Range is never downloaded in full', () => withFixtures(async (base, dir, sent) => {
+    // end.mp4 keeps its index after the media, so reading it needs reads past byte 0.
+    const probe = createMediaProbe({dir, headerBytes: 4096})
+    const r = await probe.probe(`${base}/end.mp4`)
+    const size = fixture('end.mp4').length
+    assert.equal(r.info, null)
+    assert.match(r.why, /range not supported/)
+    assert.ok(sent.bytes <= 2 * size, `sent ${sent.bytes}`)
+    // ...and the first read already stops after headerBytes (the socket may hold a little more)
+}, {ignoreRange: true}))
