@@ -1,3 +1,4 @@
+import {detectAudioFormat} from '../lib/stream-format.js'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
@@ -115,4 +116,37 @@ test('formatStreamTitle omits size line when no size is available', () => {
         extraText: 'BluRay x265',
     })
     assert.doesNotMatch(title, /💾 حجم/)
+})
+
+test('detectAudioFormat reads codec, channels and Atmos from names', () => {
+    const cases = {
+        'Movie 2023 1080p WEB-DL DDP5 1 Atmos H 264': 'DD+ 5.1 Atmos',
+        'Film 2160p BluRay TrueHD 7 1 Atmos': 'TrueHD 7.1 Atmos',
+        'X 1080p BluRay DTS-HD MA 5 1': 'DTS-HD MA 5.1',
+        'x DTS 5.1': 'DTS 5.1',
+        'AAC2 0 720p': 'AAC 2.0',
+        'EAC3 5.1': 'DD+ 5.1',
+        'Movie DD5 1 x264': 'DD 5.1',
+        '720p x265 6CH': '5.1',
+        '1080p حجم: 2.0 GB': null,
+        'hello 1080p': null,
+    }
+    for (const [text, expected] of Object.entries(cases)) {
+        assert.equal(detectAudioFormat(text), expected, text)
+    }
+})
+
+test('formatStreamTitle shows the audio format from the filename in the URL', () => {
+    const title = formatStreamTitle({
+        providerKey: 'digimovie',
+        quality: '1080p',
+        url: 'https://dl.example.com/Movie.2023.1080p.WEB-DL.DDP5.1.Atmos.x265.mkv',
+    })
+    assert.match(title, /🔊 .*DD\+ 5\.1 Atmos/)
+})
+
+test('formatStreamTitle reads the audio format from audioText only for audio', () => {
+    const title = formatStreamTitle({providerKey: 'telegram', quality: '720p', audioText: 'AAC 2.0 4K'})
+    assert.match(title, /AAC 2\.0/)
+    assert.doesNotMatch(title, /2160p/)
 })

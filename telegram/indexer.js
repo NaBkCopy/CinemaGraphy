@@ -106,6 +106,7 @@ export function createTelegramIndexer({
             size: humanSize(r.size),
             audioType: 'dubbed',
             extraText: `${recipe.label} ${r.fileName || ''} دوبله`,
+            audioText: r.caption || '',
         })
         // The relay streams Telegram's own file through this server (fast seeking) and refreshes
         // an expired file or link first.
