@@ -545,8 +545,37 @@ test('Range relay function: only small ranges of media files on public https hos
     assert.equal(ok.body.length, 100, 'never more than the range asked for')
     assert.equal(ok.headers['content-range'], 'bytes 0-99/5000000')
     assert.equal((await run('https://a.example/x.mkv', '', file())).status, 416)
-    assert.equal((await run('https://a.example/page', 'bytes=0-99', new Response('<html>', {status: 200, headers: {'content-type': 'text/html'}}))).status, 415)
+    assert.equal((await run('https://a.example/page.mkv', 'bytes=0-99', new Response('<html>', {status: 200, headers: {'content-type': 'text/html'}}))).status, 415)
     assert.equal((await run('https://10.0.0.1/x.mkv', 'bytes=0-99', file())).status, 400)
+    assert.equal((await run('https://a.example/page.html', 'bytes=0-99', file())).status, 400, 'media files only')
+    const redirect = (to) => new Response(null, {status: 302, headers: {location: to}})
+    const hops = []
+    const real = globalThis.fetch
+    globalThis.fetch = async (u) => { hops.push(String(u)); return hops.length === 1 ? redirect('https://169.254.169.254/latest') : file() }
+    const res = {statusCode: 0, setHeader() {}, write() {}, end() {}}
+    try { await handler({method: 'GET', url: `/api/headread?url=${encodeURIComponent('https://a.example/x.mkv')}`, headers: {range: 'bytes=0-9'}}, res) } finally { globalThis.fetch = real }
+    assert.equal(res.statusCode, 502, 'a redirect into a private network is refused')
+    assert.equal(hops.length, 1)
+})
+
+test('relayed reads queue per file host, not all behind the relay host', async () => {
+    const relayUrl = 'https://relay.test/api/headread'
+    let active = 0, peak = 0
+    const fetcher = async (u) => {
+        if (!String(u).startsWith(relayUrl)) throw Object.assign(new Error('x'), {name: 'AbortError'})
+        active++; peak = Math.max(peak, active)
+        await new Promise((r) => setTimeout(r, 200))
+        active--
+        return new Response('nope', {status: 404})
+    }
+    const probe = createMediaProbe({fetcher, relayUrl})
+    await probe.enrich(['a', 'b', 'c', 'd'].map((h) => ({title: h, url: `https://${h}.example/f.mkv`})), {budgetMs: 3000})
+    assert.ok(peak >= 3, `peak ${peak}`)
+    // Only media files go to the relay.
+    const hits = []
+    const p2 = createMediaProbe({relayUrl, fetcher: async (u) => { hits.push(String(u)); throw new Error('down') }})
+    await p2.enrich([{title: 'x', url: 'https://a.example/watch?id=1'}], {budgetMs: 1000})
+    assert.ok(hits.every((h) => !h.startsWith(relayUrl)), hits.join(' '))
 })
 
 test('the relay address is taken from MEDIA_PROBE_RELAY_URL or next to the F2Media relay', async () => {
