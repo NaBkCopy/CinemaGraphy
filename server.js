@@ -18,6 +18,7 @@ import f2mstream from './api/f2mstream.js'
 import {createTelegramFromEnv, handleTelegramRequest, parseStreamPath, telegramStreamsFor} from './telegram/http.js'
 import {createLinkChecker} from './lib/link-check.js'
 import {createMediaProbe} from './lib/media-probe.js'
+import {isMobomoviesStream} from './sources/mobomovies.js'
 
 // Small in-memory stand-in for the Workers Cache API (caches.default), used for the 90 s stream cache.
 export function createMemoryCache({maxEntries = 2000} = {}) {
@@ -58,7 +59,7 @@ export function loadServerEnv(processEnv = process.env, wranglerPath = new URL('
  * put the Telegram streams first (dubbed, so they lead). The Telegram lookup has its own time
  * limit (TG_STREAM_WAIT_MS); when it runs out the other streams are shown without it.
  */
-export async function mergeTelegramStreams(response, tgStreamsPromise, {checker = null, localize, probe = null, titleId = '', probeWaitMs = 1500} = {}) {
+export async function mergeTelegramStreams(response, tgStreamsPromise, {checker = null, localize, probe = null, titleId = '', probeWaitMs = 1500, moboReplacesTelegram = true} = {}) {
     if (response.status !== 200) return response
     let data
     try { data = JSON.parse(await response.clone().text()) } catch { return response }
@@ -76,7 +77,10 @@ export async function mergeTelegramStreams(response, tgStreamsPromise, {checker 
     const onDrop = (st, why) => { let host = ''; try { host = new URL(st.url).host } catch { /* */ } dropped.push(`${host}: ${why}`) }
     const onVerdict = (st, ok) => { if (ok) warm([st]) }
     const checking = checker ? checker.filter(rest, {skip: (s) => /\/tg\/v\//.test(s.url), localize, onDrop, onVerdict}).catch(() => rest) : Promise.resolve(rest)
-    const [extra, checked] = await Promise.all([Promise.resolve(tgStreamsPromise).catch(() => []), checking])
+    let [extra, checked] = await Promise.all([Promise.resolve(tgStreamsPromise).catch(() => []), checking])
+    // MoboMovies links (direct, checked above) take Telegram's place; Telegram only fills in when
+    // MoboMovies has nothing that plays for this title.
+    if (moboReplacesTelegram && extra?.length && checked.some(isMobomoviesStream)) extra = []
     if (dropped.length) console.log(JSON.stringify({level: 'info', message: 'dead links hidden', total: rest.length, hidden: dropped.length, why: dropped.slice(0, 20)}))
     if (!extra?.length && checked.length === rest.length && !probe) return response
     rest = checked
@@ -194,7 +198,7 @@ export function createServer(env = loadServerEnv(), options = {}) {
             if (streamPath && (tgStreams || checker || probe)) {
                 // Links that point back at this server (/nk/, /hp/, relays) are checked over loopback.
                 const localize = (u) => (u.startsWith(base) ? `http://127.0.0.1:${localPort}${u.slice(base.length)}` : u)
-                response = await mergeTelegramStreams(response, tgStreams || [], {checker, localize, probe, titleId: streamPath.id, probeWaitMs})
+                response = await mergeTelegramStreams(response, tgStreams || [], {checker, localize, probe, titleId: streamPath.id, probeWaitMs, moboReplacesTelegram: !/^(0|false|off)$/i.test(String(env.MOBOMOVIES_REPLACES_TELEGRAM || ''))})
             }
             const subPath = probe && req.method === 'GET' ? parseSubtitlePath(path.split('?')[0]) : null
             if (subPath) response = await addDubSubtitles(response, probe.subtitlesFor(subPath.id, subPath.extra, base))
