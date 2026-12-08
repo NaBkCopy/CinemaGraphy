@@ -1,0 +1,28 @@
+# MoboMovies source
+
+Persian-dub movies and series from the MoboMovies app API. The server only asks the API which
+files exist; Nuvio/Stremio plays the file straight from MoboMovies' download host, so no video
+passes through the server.
+
+## What it shows
+- Only **1080p MKV** files of type **Dubbed** (Persian dub audio + Persian subtitles inside the MKV).
+- Titles are matched by IMDb id, so there are no wrong matches by name.
+- Links are checked by the server's dead-link filter before they are listed.
+- When a title has a working MoboMovies link, the Telegram results are left out. Telegram fills in
+  when MoboMovies has nothing (or the account stops working).
+
+## Settings (`/etc/cinemagraphy.env` on the server, never in git)
+| Setting | Meaning |
+| --- | --- |
+| `ENABLE_MOBOMOVIES=1` | Turn the source on |
+| `MOBOMOVIES_TOKEN=...` | The app's sign-in token (`flutter.remember_token` in `%APPDATA%\co.mobomocies\mobopc\shared_preferences.json`). Several accounts: separate with commas; a refused one is skipped and the next is used |
+| `MOBOMOVIES_DEVICE_ID=...` | Optional, `flutter.stable_install_device_id` from the same file (same order as the tokens) |
+| `MOBOMOVIES_RESOLUTIONS` | Default `1080p` |
+| `MOBOMOVIES_FILE_TYPES` | Default `Dubbed`; `Dubbed,SoftSub` also lists subtitled-only files |
+| `MOBOMOVIES_REPLACES_TELEGRAM` | Default on; `0` lists Telegram results next to MoboMovies |
+
+To switch accounts: sign in to the MoboMovies app with the other account, copy the two values into
+the settings file, then `sudo systemctl restart cinemagraphy`.
+
+The account needs an active VIP subscription; without it the file list is refused and the source
+stays empty (Telegram takes over).
