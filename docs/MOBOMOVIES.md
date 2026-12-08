@@ -19,7 +19,8 @@ passes through the server.
 | `MOBOMOVIES_DEVICE_ID=...` | Optional, `flutter.stable_install_device_id` from the same file (same order as the tokens) |
 | `MOBOMOVIES_RESOLUTIONS` | Default `1080p` |
 | `MOBOMOVIES_FILE_TYPES` | Default `Dubbed`; `Dubbed,SoftSub` also lists subtitled-only files |
-| `MOBOMOVIES_REPLACES_TELEGRAM` | Default on; `0` lists Telegram results next to MoboMovies |
+| `MOBOMOVIES_REPLACES_TELEGRAM` | Default on: when a MoboMovies link works, Telegram is not waited for. `0` lists Telegram results next to MoboMovies |
+| `MOBOMOVIES_PROBE_WAIT_MS` | Default 5000: how long the first list waits for the audio/subtitle tracks of MoboMovies files |
 
 To switch accounts: sign in to the MoboMovies app with the other account, copy the two values into
 the settings file, then `sudo systemctl restart cinemagraphy`.
