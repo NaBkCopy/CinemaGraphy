@@ -115,3 +115,24 @@ test('Telegram streams are left out when MoboMovies has a working link', async (
     const fallback = await (await mergeTelegramStreams(noMobo, Promise.resolve(tg))).json()
     assert.deepEqual(fallback.streams.map((s) => s.name), ['TG', 'Other'])
 })
+
+test('A working MoboMovies link means the Telegram lookup is not waited for', async () => {
+    const mobo = {name: 'MoboMovies', url: `${HOST}/x.mkv`, behaviorHints: {bingeGroup: 'mobomovies-dubbed-1080p-x264'}}
+    const resp = new Response(JSON.stringify({streams: [mobo]}), {status: 200})
+    const never = new Promise(() => {})
+    const started = Date.now()
+    const out = await (await mergeTelegramStreams(resp, never)).json()
+    assert.ok(Date.now() - started < 1000)
+    assert.deepEqual(out.streams.map((s) => s.name), ['MoboMovies'])
+})
+
+test('MoboMovies header reads get their own longer wait', async () => {
+    const mobo = {name: 'MoboMovies', url: `${HOST}/x.mkv`, behaviorHints: {bingeGroup: 'mobomovies-dubbed-1080p-x264'}}
+    const other = {name: 'Other', url: 'https://other.example/a.mkv'}
+    const budgets = []
+    const probe = {enrich: async (list, {budgetMs}) => { budgets.push([list.map((s) => s.name).join(','), budgetMs]); return list }}
+    const resp = new Response(JSON.stringify({streams: [mobo, other]}), {status: 200})
+    await mergeTelegramStreams(resp, Promise.resolve([]), {probe, probeWaitMs: 1500, moboProbeWaitMs: 5000})
+    const moboOnly = budgets.find(([names, ms]) => names === 'MoboMovies' && ms > 4000)
+    assert.ok(moboOnly, JSON.stringify(budgets))
+})
