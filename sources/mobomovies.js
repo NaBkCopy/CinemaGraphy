@@ -153,7 +153,6 @@ export function toStream(f) {
         title: `${MOBOMOVIES_NAME} · ${dubbed ? 'دوبله فارسی + زیرنویس فارسی' : 'زیرنویس فارسی'}\n${facts}\n${filename}`,
         url: f.file_url,
         behaviorHints: {
-            notWebReady: true,
             bingeGroup: `mobomovies-${String(f.file_type || '').toLowerCase()}-${f.resolution || 'x'}-${String(f.codec || '').toLowerCase()}`,
             filename,
         },
